@@ -32,6 +32,8 @@ class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
   late String _route;
   late bool _requireOtp;
   bool _saving = false;
+  bool _remember = false;
+  bool _manual = false;
 
   @override
   void initState() {
@@ -137,13 +139,9 @@ class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
       final server = _readServer();
       final old = widget.existing;
       final peer = _peerId.text.trim().replaceAll(' ', '');
-      if (old != null &&
-          (old.serverKey != server.key || old.peerId != peer || old.server != server.host) &&
-          _password.text.isEmpty) {
-        _message('目标设备或 ID 服务器已变更，请重新输入口令');
-        return;
-      }
-      final id = widget.existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString();
+      // A different endpoint must not inherit the previous device's credentials or drafts.
+      final replaced = old != null && (old.serverKey != server.key || old.peerId != peer || old.server != server.host);
+      final id = old == null || replaced ? DateTime.now().microsecondsSinceEpoch.toString() : old.id;
       final cfg = NekoHostConfig(
         id: id,
         name: _name.text.trim(),
@@ -156,7 +154,10 @@ class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
         requireOtp: _requireOtp,
         route: _route,
       );
-      await ref.read(nekoHostsProvider.notifier).save(cfg, password: _password.text.isEmpty ? null : _password.text);
+      final hosts = ref.read(nekoHostsProvider.notifier);
+      final password = _manual ? '' : _password.text.isEmpty ? null : _password.text;
+      await hosts.save(cfg, password: password, remember: _remember);
+      if (replaced) await hosts.remove(old.id);
       if (mounted) Navigator.of(context).pop(cfg);
     } on FormatException catch (e) {
       if (mounted) _message(e.message);
@@ -240,11 +241,31 @@ class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _password,
+                  enabled: !_manual,
                   obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    labelText: isEdit ? '主机口令（留空保持不变）' : '主机口令（留空则请求机主手动同意）',
+                    labelText: '主机口令',
+                    helperText: isEdit && !_manual ? '留空保留原口令，变更设备时须重新授权' : '留空则请求机主手动同意',
                   ),
                 ),
+                if (_password.text.isNotEmpty && !_manual)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('记住固定口令'),
+                    subtitle: const Text('临时密码只用一次，请保持关闭'),
+                    value: _remember,
+                    onChanged: (value) => setState(() => _remember = value),
+                  ),
+                if (isEdit)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('清除口令，改为请求机主同意'),
+                    value: _manual,
+                    onChanged: (value) => setState(() => _manual = value),
+                  ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _server,

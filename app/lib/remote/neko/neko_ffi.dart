@@ -17,6 +17,9 @@ typedef _AliveDart = int Function(int);
 typedef _CloseNative = Void Function(Uint64);
 typedef _CloseDart = void Function(int);
 
+typedef _RequestsNative = Pointer<Utf8> Function(Uint64, Pointer<Utf8>);
+typedef _RequestsDart = Pointer<Utf8> Function(int, Pointer<Utf8>);
+
 typedef _FreeNative = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
 
@@ -86,7 +89,8 @@ DynamicLibrary _openNekoLibrary() {
 
 class _NekoBindings {
   _NekoBindings(DynamicLibrary lib)
-    : ensureIdentity = lib.lookupFunction<_EnsureIdNative, _EnsureIdDart>('neko_ensure_identity'),
+    : _lib = lib,
+      ensureIdentity = lib.lookupFunction<_EnsureIdNative, _EnsureIdDart>('neko_ensure_identity'),
       connectBridge = lib.lookupFunction<_ConnectNative, _ConnectDart>('neko_connect_bridge'),
       bridgeAlive = lib.lookupFunction<_AliveNative, _AliveDart>('neko_bridge_alive'),
       bridgeClose = lib.lookupFunction<_CloseNative, _CloseDart>('neko_bridge_close'),
@@ -97,6 +101,13 @@ class _NekoBindings {
   final _AliveDart bridgeAlive;
   final _CloseDart bridgeClose;
   final _FreeDart stringFree;
+  final DynamicLibrary _lib;
+  late final cancel = _lib.providesSymbol('neko_cancel_connect')
+      ? _lib.lookupFunction<_CloseNative, _CloseDart>('neko_cancel_connect')
+      : null;
+  late final requests = _lib.providesSymbol('neko_bridge_requests')
+      ? _lib.lookupFunction<_RequestsNative, _RequestsDart>('neko_bridge_requests')
+      : null;
 
   static _NekoBindings? _cached;
   static _NekoBindings get instance => _cached ??= _NekoBindings(_openNekoLibrary());
@@ -146,12 +157,14 @@ class NekoFfi {
     required String key,
     required String peer,
     required String password,
+    int? connectId,
     String? otp,
     String route = 'auto',
     String service = 'harness',
   }) {
     final payload = jsonEncode({
       'identity_path': identityPath,
+      'connect_id': ?connectId,
       'server': server,
       'relay': relay,
       'key': key,
@@ -181,6 +194,23 @@ class NekoFfi {
           port: (map['port'] as num).toInt(),
           path: (map['path'] as String?) ?? 'auto',
         );
+      } finally {
+        calloc.free(p);
+      }
+    });
+  }
+
+  static void cancelConnect(int connectId) => _NekoBindings.instance.cancel?.call(connectId);
+
+  static Future<Map<String, dynamic>> requests(int handle, String cmd, {int? id}) {
+    final payload = jsonEncode({'cmd': cmd, 'id': ?id});
+    return Isolate.run(() {
+      final bindings = _NekoBindings.instance;
+      final call = bindings.requests;
+      if (call == null) throw const NekoFfiException('请更新配套 NekoTunnel 动态库');
+      final p = payload.toNativeUtf8();
+      try {
+        return jsonDecode(_takeJson(bindings, call(handle, p))) as Map<String, dynamic>;
       } finally {
         calloc.free(p);
       }

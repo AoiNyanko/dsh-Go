@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:dsh_client/dsh_client.dart';
 
@@ -24,7 +25,9 @@ class NekoHostLink implements HostLink {
   HostLinkStatus _status = HostLinkStatus.idle;
   DshClient? _client;
   int _handle = 0;
+  int? _connectId;
   bool _closed = false;
+  bool _cancelled = false;
   Future<DshClient>? _opening;
 
   @override
@@ -66,17 +69,13 @@ class NekoHostLink implements HostLink {
   }
 
   Future<DshClient> _connect() async {
+    _cancelled = false;
     _teardownSession();
     _emit(const HostLinkStatus(HostLinkPhase.connecting, step: HostLinkStep.connect, detail: 'NekoTunnel 正在连接…'));
+    var manual = false;
     try {
       final pw = (await loadPassword()) ?? '';
-      if (pw.isEmpty) {
-        _emit(const HostLinkStatus(
-          HostLinkPhase.connecting,
-          step: HostLinkStep.connect,
-          detail: '等待机主手动同意…',
-        ));
-      }
+      if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final otp = config.requireOtp ? takeOtp?.call() : null;
       if (config.requireOtp && otp == null) {
         const error = HostLinkError(HostLinkErrorKind.authFailed, '请从远程主机重新输入动态验证码');
@@ -84,18 +83,31 @@ class NekoHostLink implements HostLink {
         throw error;
       }
       final idPath = await nekoIdentityPath();
-      final session = await NekoFfi.connectBridge(
-        identityPath: idPath,
-        server: config.server,
-        relay: config.relay,
-        key: config.serverKey,
-        peer: config.peerId,
-        password: pw,
-        otp: otp,
-        route: config.route,
-        service: config.service,
-      );
-      if (_closed) {
+      if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
+      manual = pw.isEmpty;
+      if (manual) {
+        _emit(const HostLinkStatus(HostLinkPhase.connecting, step: HostLinkStep.connect, detail: '等待机主手动同意…'));
+      }
+      final random = Random.secure();
+      _connectId = (random.nextInt(1 << 21) << 32) | (random.nextInt(1 << 32) | 1);
+      final NekoBridgeSession session;
+      try {
+        session = await NekoFfi.connectBridge(
+          identityPath: idPath,
+          connectId: _connectId,
+          server: config.server,
+          relay: config.relay,
+          key: config.serverKey,
+          peer: config.peerId,
+          password: pw,
+          otp: otp,
+          route: config.route,
+          service: config.service,
+        );
+      } finally {
+        _connectId = null;
+      }
+      if (_closed || _cancelled) {
         NekoFfi.closeBridge(session.handle);
         throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       }
@@ -116,7 +128,7 @@ class NekoHostLink implements HostLink {
         connection.close(force: true);
         rethrow;
       }
-      if (_closed) {
+      if (_closed || _cancelled) {
         await client.close();
         _teardownSession();
         throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
@@ -147,19 +159,31 @@ class NekoHostLink implements HostLink {
       rethrow;
     } on Object catch (e) {
       _teardownSession();
+      if (_cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final msg = e.toString();
-      final kind = msg.contains('refused') || msg.contains('password') || msg.contains('denied')
-          ? HostLinkErrorKind.authFailed
-          : HostLinkErrorKind.tunnelFailed;
+      final refused = msg.contains('login refused') || msg.contains('password') || msg.contains('denied');
+      final kind = refused || manual ? HostLinkErrorKind.authFailed : HostLinkErrorKind.tunnelFailed;
       final err = HostLinkError(
         kind,
-        'NekoTunnel 连接失败',
+        refused
+            ? (manual ? '机主未同意连接或申请已过期' : '认证失败，请检查口令或验证码')
+            : msg.contains('timeout')
+            ? '连接超时，请重新尝试'
+            : 'NekoTunnel 连接失败，请检查主机和网络',
         detail: msg,
         retryable: kind == HostLinkErrorKind.tunnelFailed,
       );
       _emit(HostLinkStatus(HostLinkPhase.failed, error: err));
       throw err;
     }
+  }
+
+  Future<Map<String, dynamic>> requests(String cmd, {int? id}) async {
+    final handle = _handle;
+    if (handle == 0 || !_status.isConnected) throw const NekoFfiException('连接已断开');
+    final result = await NekoFfi.requests(handle, cmd, id: id);
+    if (handle != _handle) throw const NekoFfiException('连接已变更，请重新打开审批列表');
+    return result;
   }
 
   void _onDisconnected(String reason) {
@@ -179,15 +203,26 @@ class NekoHostLink implements HostLink {
     _muxSub = null;
     final oldClient = _client;
     _client = null;
-    if (oldClient != null) unawaited(oldClient.close());
     final oldHandle = _handle;
     _handle = 0;
-    if (oldHandle > 0) NekoFfi.closeBridge(oldHandle);
+    unawaited(_releaseBridge(oldClient, oldHandle));
+  }
+
+  // The mux writes its WebSocket close frame over the bridge. Closing the
+  // native socket first races that write, particularly on Windows.
+  Future<void> _releaseBridge(DshClient? client, int handle) async {
+    try {
+      if (client != null) await client.close().timeout(const Duration(seconds: 2));
+    } on Object {
+      // A disconnected peer may never acknowledge the close frame.
+    } finally {
+      if (handle > 0) NekoFfi.closeBridge(handle);
+    }
   }
 
   @override
   void kick() {
-    if (_closed) return;
+    if (_closed || _cancelled) return;
     if (_status.phase == HostLinkPhase.failed && _status.error?.kind != HostLinkErrorKind.authFailed) {
       unawaited(open().then<void>((_) {}, onError: (_) {}));
     }
@@ -199,9 +234,19 @@ class NekoHostLink implements HostLink {
     unawaited(open().then<void>((_) {}, onError: (_) {}));
   }
 
+  // A retry on the active host still has observers after the dialog closes.
+  void cancelPending() {
+    if (_opening == null || _cancelled) return;
+    _cancelled = true;
+    if (_connectId case final id? when NekoFfi.isAvailable) NekoFfi.cancelConnect(id);
+    _teardownSession();
+    _emit(const HostLinkStatus(HostLinkPhase.failed, error: HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接')));
+  }
+
   @override
   Future<void> close() async {
     _closed = true;
+    cancelPending();
     await _kickSub?.cancel();
     _teardownSession();
     await _statusController.close();

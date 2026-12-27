@@ -128,6 +128,7 @@ final nekoIdentityProvider = FutureProvider<NekoIdentity?>((ref) async {
 });
 
 class NekoHostsNotifier extends Notifier<NekoHostsState> {
+  final _temporary = <String, String>{};
   // One login only. No OTP is written to preferences or to the password store.
   final _codes = <String, (String, DateTime)>{};
   void supplyOtp(NekoHostConfig config, String code) {
@@ -178,7 +179,7 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
     await prefs.setString(_kNekoHostsPrefsKey, jsonEncode(hosts.map((h) => h.toJson()).toList()));
   }
 
-  Future<void> save(NekoHostConfig config, {String? password}) async {
+  Future<void> save(NekoHostConfig config, {String? password, bool remember = false}) async {
     await ready;
     final list = [...state.hosts];
     final idx = list.indexWhere((h) => h.id == config.id);
@@ -188,9 +189,15 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
       list.add(config);
     }
     // Save the credential before publishing a host that can be opened immediately.
-    if (password != null && password.isNotEmpty) {
+    if (password != null) {
       final store = ref.read(secretStoreProvider);
-      await store.write(_passwordKey(config.id), password);
+      _temporary.remove(config.id);
+      if (remember && password.isNotEmpty) {
+        await store.write(_passwordKey(config.id), password);
+      } else {
+        if (idx >= 0) await store.delete(_passwordKey(config.id));
+        if (password.isNotEmpty) _temporary[config.id] = password;
+      }
     }
     await _persist(list);
     state = NekoHostsState(hosts: list, loaded: true);
@@ -198,6 +205,8 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
 
   Future<void> remove(String id) async {
     await ready;
+    _temporary.remove(id);
+    await ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.neko(id));
     final list = state.hosts.where((h) => h.id != id).toList();
     state = NekoHostsState(hosts: list, loaded: true);
     await _persist(list);
@@ -206,6 +215,8 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
   }
 
   Future<String?> loadPassword(String id) async {
+    final temporary = _temporary.remove(id);
+    if (temporary != null) return temporary;
     final store = ref.read(secretStoreProvider);
     return store.read(_passwordKey(id));
   }
