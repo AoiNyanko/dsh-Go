@@ -170,9 +170,10 @@ class SessionDeletionController extends Notifier<bool> {
           if (!owned()) break;
           deleted.add(id);
           ref.read(readListCacheProvider).invalidateKind(ReadListKind.sessions, identity);
-          ref.read(draftStoreProvider.notifier).forget(id);
+          final draft = chatDraftKey(owner.host, id);
+          ref.read(draftStoreProvider.notifier).forget(draft);
           if (!owned()) break;
-          ref.read(composerQuoteProvider.notifier).clear(id);
+          ref.read(composerQuoteProvider.notifier).clear(draft);
           if (!owned()) break;
           sessions.confirmDeleted(id);
           // "本对话都允许" keeps its controller (and the whole transcript)

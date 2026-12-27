@@ -373,6 +373,7 @@ final defaultHostProvider = Provider<HostRef>((ref) => HostRef.local);
 /// Which host the chat, session list and new chats use. Persisted.
 class ActiveHostController extends Notifier<HostRef> {
   static const prefsKey = 'active_host';
+  final _recent = <HostRef, String>{};
   bool _touched = false;
   late Future<void> _loaded;
 
@@ -414,15 +415,28 @@ class ActiveHostController extends Notifier<HostRef> {
     }
   }
 
-  /// Switches hosts. The open conversation belongs to the old host, so the
-  /// chat goes back to "新对话".
+  /// A stale selection can outlive a session removed from another computer.
+  void selectConnected(HostRef host, Set<String> sessions) {
+    if (!sessions.contains(_recent[host])) _recent.remove(host);
+    select(host);
+  }
+
   void select(HostRef host) {
     final normalized = _normalize(host);
     _touched = true;
     if (normalized == state && normalized.name == state.name) return;
     final changed = normalized != state;
+    final returning = state.kind == HostKind.neko || normalized.kind == HostKind.neko;
+    if (changed && returning) {
+      final current = ref.read(currentSessionProvider);
+      if (current != null) {
+        _recent[state] = current;
+      } else {
+        _recent.remove(state);
+      }
+    }
     state = normalized;
-    if (changed) ref.read(currentSessionProvider.notifier).select(null);
+    if (changed) ref.read(currentSessionProvider.notifier).select(returning ? _recent[normalized] : null);
     unawaited(
       SharedPreferences.getInstance()
           .then((prefs) => prefs.setString(prefsKey, normalized.encode()))
@@ -437,8 +451,10 @@ class ActiveHostController extends Notifier<HostRef> {
     final fallback = ref.read(defaultHostProvider);
     if (gone(state)) {
       select(fallback);
+      _recent.removeWhere((host, _) => gone(host));
       return;
     }
+    _recent.removeWhere((host, _) => gone(host));
     try {
       final prefs = await SharedPreferences.getInstance();
       if (gone(_normalize(HostRef.decode(prefs.getString(prefsKey), fallback)))) {

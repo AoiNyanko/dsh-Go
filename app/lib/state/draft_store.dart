@@ -7,6 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../clipboard/binary_text.dart';
 import 'attachments.dart';
+import 'hosts_state.dart';
+
+/// Two Harness instances can have the same session ID, especially after a
+/// workspace copy. Preserve existing keys for the other host types.
+String chatDraftKey(HostRef host, String? sessionId) =>
+    host.kind == HostKind.neko ? jsonEncode(['neko', host.id, sessionId]) : sessionId ?? 'new';
 
 /// What is in the composer of one conversation and not sent yet.
 class ChatDraft {
