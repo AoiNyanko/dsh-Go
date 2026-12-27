@@ -12,6 +12,8 @@ import '../remote/computer/computer_road.dart';
 import '../remote/computer/unified_computer_link.dart';
 import '../remote/link_status.dart';
 import '../remote/network_watch.dart';
+import '../remote/neko/neko_host_config.dart';
+import '../remote/neko/neko_host_link.dart';
 import '../remote/relay/relay_backend.dart';
 import '../remote/ssh/ssh_link.dart';
 import '../remote/ssh/ssh_transport.dart';
@@ -377,6 +379,23 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
         unawaited(link.close());
       });
       return link;
+    case HostKind.neko:
+      final key = ref.watch(nekoHostsProvider.select((s) => s.byId(host.id)?.connectionKey));
+      if (key == null) return null;
+      final config = ref.read(nekoHostsProvider).byId(host.id)!;
+      final notifier = ref.read(nekoHostsProvider.notifier);
+      final link = NekoHostLink(
+        config: config,
+        loadPassword: () => notifier.loadPassword(config.id),
+        takeOtp: () => notifier.takeOtp(config),
+        kicks: ref.read(networkKicksProvider),
+      );
+      ref.listen(nekoHostsProvider.select((s) => s.byId(host.id)), (_, next) {
+        if (next != null && next.connectionKey == link.config.connectionKey) link.updateConfig(next);
+      });
+      _observeRemoteLink(ref, link, host.kind);
+      ref.onDispose(() => unawaited(link.close()));
+      return link;
   }
 });
 
@@ -438,6 +457,7 @@ final hostNameProvider = Provider.autoDispose.family<String?, HostRef>((ref, hos
       host.isThisComputer
           ? appL10n.computerThisComputer
           : ref.watch(computersProvider.select((s) => s.byId(host.id)?.name)),
+    HostKind.neko => ref.watch(nekoHostsProvider.select((s) => s.byId(host.id)?.name)) ?? host.name,
   };
 });
 
@@ -823,6 +843,11 @@ AsyncValue<HostConnection?> _connectionForHost(Ref ref, HostRef host) {
       );
       if (!known) return defaultConnection();
       if (!host.isThisComputer && !ref.watch(computersProvider.select((s) => s.loaded))) return const AsyncLoading();
+      return ref.watch(remoteConnectionProvider(host));
+    case HostKind.neko:
+      final known = ref.watch(nekoHostsProvider.select((s) => !s.loaded || s.byId(host.id) != null));
+      if (!known) return defaultConnection();
+      if (!ref.watch(nekoHostsProvider.select((s) => s.loaded))) return const AsyncLoading();
       return ref.watch(remoteConnectionProvider(host));
   }
 }

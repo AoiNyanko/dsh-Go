@@ -1,0 +1,205 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
+
+typedef _EnsureIdNative = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _EnsureIdDart = Pointer<Utf8> Function(Pointer<Utf8>);
+
+typedef _ConnectNative = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _ConnectDart = Pointer<Utf8> Function(Pointer<Utf8>);
+
+typedef _AliveNative = Int32 Function(Uint64);
+typedef _AliveDart = int Function(int);
+
+typedef _CloseNative = Void Function(Uint64);
+typedef _CloseDart = void Function(int);
+
+typedef _FreeNative = Void Function(Pointer<Utf8>);
+typedef _FreeDart = void Function(Pointer<Utf8>);
+
+class NekoIdentity {
+  const NekoIdentity({required this.id, required this.publicKey});
+  final String id;
+  final String publicKey;
+}
+
+class NekoBridgeSession {
+  const NekoBridgeSession({required this.handle, required this.port, required this.token, required this.path});
+  final int handle;
+  final int port;
+  final List<int> token;
+  final String path;
+  Uri get base => Uri.parse('http://127.0.0.1:$port');
+
+  // Authenticate each local socket before HTTP or WebSocket bytes. The
+  // capability stays out of URLs, application headers and the remote Harness.
+  HttpClient makeClient() {
+    final http = HttpClient();
+    http.findProxy = (_) => 'DIRECT';
+    http.connectionFactory = (uri, proxyHost, proxyPort) async {
+      if (uri.host != base.host || uri.port != port || proxyHost != null) {
+        throw const SocketException('Unexpected NekoTunnel endpoint');
+      }
+      final task = await Socket.startConnect(InternetAddress.loopbackIPv4, port);
+      return ConnectionTask.fromSocket(
+        task.socket.then((socket) {
+          socket.add(token);
+          return socket;
+        }),
+        task.cancel,
+      );
+    };
+    return http;
+  }
+}
+
+class NekoFfiException implements Exception {
+  const NekoFfiException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+DynamicLibrary _openNekoLibrary() {
+  if (Platform.isWindows) {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final candidates = ['$exeDir${Platform.pathSeparator}nekotunnel.dll', 'nekotunnel.dll'];
+    for (final c in candidates) {
+      if (File(c).existsSync()) return DynamicLibrary.open(c);
+    }
+    return DynamicLibrary.open('nekotunnel.dll');
+  }
+  if (Platform.isAndroid || Platform.isLinux) {
+    return DynamicLibrary.open('libnekotunnel.so');
+  }
+  if (Platform.isMacOS) {
+    return DynamicLibrary.open('libnekotunnel.dylib');
+  }
+  if (Platform.isIOS) {
+    return DynamicLibrary.process();
+  }
+  throw UnsupportedError('NekoTunnel FFI is not supported on ${Platform.operatingSystem}');
+}
+
+class _NekoBindings {
+  _NekoBindings(DynamicLibrary lib)
+    : ensureIdentity = lib.lookupFunction<_EnsureIdNative, _EnsureIdDart>('neko_ensure_identity'),
+      connectBridge = lib.lookupFunction<_ConnectNative, _ConnectDart>('neko_connect_bridge'),
+      bridgeAlive = lib.lookupFunction<_AliveNative, _AliveDart>('neko_bridge_alive'),
+      bridgeClose = lib.lookupFunction<_CloseNative, _CloseDart>('neko_bridge_close'),
+      stringFree = lib.lookupFunction<_FreeNative, _FreeDart>('neko_string_free');
+
+  final _EnsureIdDart ensureIdentity;
+  final _ConnectDart connectBridge;
+  final _AliveDart bridgeAlive;
+  final _CloseDart bridgeClose;
+  final _FreeDart stringFree;
+
+  static _NekoBindings? _cached;
+  static _NekoBindings get instance => _cached ??= _NekoBindings(_openNekoLibrary());
+}
+
+String _takeJson(_NekoBindings b, Pointer<Utf8> ptr) {
+  try {
+    return ptr.toDartString();
+  } finally {
+    b.stringFree(ptr);
+  }
+}
+
+/// Static wrapper around `nekotunnel`'s C-ABI. Blocking network handshakes run
+/// inside a background [Isolate] so Flutter UI frames stay smooth.
+class NekoFfi {
+  static bool get isAvailable {
+    try {
+      _NekoBindings.instance;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<NekoIdentity> ensureIdentity(String identityPath) {
+    return Isolate.run(() {
+      final b = _NekoBindings.instance;
+      final p = identityPath.toNativeUtf8();
+      try {
+        final raw = _takeJson(b, b.ensureIdentity(p));
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        if (map['ok'] != true) {
+          throw NekoFfiException((map['error'] as String?) ?? 'failed to initialize NekoTunnel identity');
+        }
+        return NekoIdentity(id: map['id'] as String, publicKey: map['public'] as String);
+      } finally {
+        calloc.free(p);
+      }
+    });
+  }
+
+  static Future<NekoBridgeSession> connectBridge({
+    required String identityPath,
+    required String server,
+    required String relay,
+    required String key,
+    required String peer,
+    required String password,
+    String? otp,
+    String route = 'auto',
+    String service = 'harness',
+  }) {
+    final payload = jsonEncode({
+      'identity_path': identityPath,
+      'server': server,
+      'relay': relay,
+      'key': key,
+      'peer': peer,
+      'password': password,
+      if (otp != null && otp.isNotEmpty) 'otp': otp,
+      'route': route,
+      'service': service,
+    });
+    return Isolate.run(() {
+      final b = _NekoBindings.instance;
+      final p = payload.toNativeUtf8();
+      try {
+        final raw = _takeJson(b, b.connectBridge(p));
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        if (map['ok'] != true) {
+          throw NekoFfiException((map['error'] as String?) ?? 'NekoTunnel connection failed');
+        }
+        final token = map['token'];
+        if (token is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(token)) {
+          b.bridgeClose((map['handle'] as num).toInt());
+          throw const NekoFfiException('请更新配套 NekoTunnel 动态库');
+        }
+        return NekoBridgeSession(
+          token: [for (var i = 0; i < 64; i += 2) int.parse(token.substring(i, i + 2), radix: 16)],
+          handle: (map['handle'] as num).toInt(),
+          port: (map['port'] as num).toInt(),
+          path: (map['path'] as String?) ?? 'auto',
+        );
+      } finally {
+        calloc.free(p);
+      }
+    });
+  }
+
+  static bool isAlive(int handle) {
+    if (handle <= 0) return false;
+    try {
+      return _NekoBindings.instance.bridgeAlive(handle) == 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void closeBridge(int handle) {
+    if (handle <= 0) return;
+    try {
+      _NekoBindings.instance.bridgeClose(handle);
+    } catch (_) {}
+  }
+}

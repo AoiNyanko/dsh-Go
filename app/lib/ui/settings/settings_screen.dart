@@ -7,6 +7,7 @@ import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart';
 import '../../desktop/ui/desktop_layout_state.dart' show desktopFirstRunDoneProvider;
 import '../../desktop/window.dart';
+import '../../remote/neko/mode.dart';
 import '../../l10n/l10n.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
@@ -309,7 +310,7 @@ class SettingsScreen extends ConsumerWidget {
             if (!desktop) const NotificationSettingsTile(tint: SettingsHues.general),
             if (!desktop) const VoiceSettingsTile(tint: SettingsHues.general),
             const PerformanceSettingsTile(tint: SettingsHues.general),
-            if (desktop) ...[
+            if (desktop && ref.watch(nekoPeerProvider) == null) ...[
               ValueListenableBuilder<bool>(
                 valueListenable: DesktopWindow.instance.autoStart,
                 builder: (context, autoStart, _) => SettingsSwitchTile(

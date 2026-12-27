@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show exit;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -16,6 +17,8 @@ import 'diagnostics/app_error_log.dart';
 import 'feel/feel.dart';
 import 'launch/launch_state.dart';
 import 'links/page_links.dart' show registerPageLink, tavernPageLink;
+import 'remote/neko/bridge.dart';
+import 'remote/neko/desktop.dart';
 import 'runtime/local_paths.dart';
 import 'state/agent_backend_state.dart' show AgentBackendChoiceController;
 import 'state/hosts_state.dart' show HostRef;
@@ -33,6 +36,11 @@ Future<void> _startApp([List<String> args = const []]) async {
   if (!frameProbeEnabled) SteadyFrameBinding();
   WidgetsFlutterBinding.ensureInitialized();
   appErrorCapture.install();
+  final bridge = isDesktop ? NekoBridge.fromEnvironment() : null;
+  // The bundled companion must never launch a local engine when opened on its own.
+  if (isDesktop && const bool.fromEnvironment('NEKO_TUNNEL_ONLY') && bridge == null) {
+    exit(2);
+  }
   // The first frame is already in the chosen language (设置 → 语言), and is the launch
   // window's own picture (启动画面, lib/launch/launch_state.dart).
   // Preload language, launch frame, local paths, and startup agent so frame 1
@@ -41,7 +49,7 @@ Future<void> _startApp([List<String> args = const []]) async {
     AppLanguageController.load(),
     LaunchController.begin(),
     LocalPaths.load(),
-    AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
+    if (bridge == null) AgentBackendChoiceController.preload(defaultHost: isDesktop ? HostRef.thisComputer : HostRef.local),
   ]);
   // MIT / OFL notices must ship with the APK, not just the sources.
   // 声音与触感: the stored choices and the launch sound first; the remaining 16 WAVs
@@ -55,7 +63,12 @@ Future<void> _startApp([List<String> args = const []]) async {
   // through AnnotatedRegion(dshSystemOverlay(...)).
   if (isDesktop) {
     // No system bars to colour; the window is set up (frameless, remembered place, tray) first.
-    await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'));
+    await DesktopWindow.instance.init(startMinimized: args.contains('--minimized'), tunnel: bridge != null);
+    if (bridge != null) {
+      runApp(nekoDesktop(bridge));
+      _scheduleDeferredWarmup();
+      return;
+    }
     final container = ProviderContainer(
       overrides: [...thisComputerOverrides(), windowControlsProvider.overrideWithValue(DesktopWindow.instance)],
     );

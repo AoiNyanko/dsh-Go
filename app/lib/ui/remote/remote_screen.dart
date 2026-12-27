@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../remote/neko/neko_ffi.dart';
+import '../../remote/neko/neko_host_config.dart';
+import '../../remote/neko/neko_host_form.dart';
 import '../../remote/relay/relay_backend.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
@@ -84,6 +87,34 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
   }
 
   Future<void> _use(HostRef host) async {
+    if (host.kind == HostKind.neko) {
+      final config = ref.read(nekoHostsProvider).byId(host.id);
+      final active = ref.read(activeHostProvider) == host;
+      if (config != null && config.requireOtp &&
+          (!active || ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.failed)) {
+        String value = '';
+        final code = await showDialog<String>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('动态验证码 · ${config.peerId}'),
+            content: TextField(
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onChanged: (text) => value = text,
+              onSubmitted: (text) { if (text.length == 6) Navigator.pop(context, text); },
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+              TextButton(onPressed: () { if (value.length == 6) Navigator.pop(context, value); }, child: const Text('连接')),
+            ],
+          ),
+        );
+        if (code == null || !mounted) return;
+        ref.read(nekoHostsProvider.notifier).supplyOtp(config, code);
+      }
+    }
     final navigator = Navigator.of(context);
     if (ref.read(activeHostProvider) == host) {
       // Tapping the active host after a failure: confirm trust if that was
@@ -235,6 +266,18 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
             onRemove: (h) => unawaited(_removeRelayHost(h)),
           ),
         _ComputersSection(onUse: (h) => unawaited(_use(h))),
+        _NekoHostsSection(
+          active: active,
+          onUse: (h) => unawaited(_use(h)),
+          onAdd: () async {
+            final saved = await Navigator.of(context)
+                .push<NekoHostConfig>(MaterialPageRoute(builder: (_) => const NekoHostFormPage()));
+            if (saved != null && mounted) {
+              await _use(HostRef.neko(saved.id, name: saved.name));
+            }
+          },
+          onEdit: (cfg) => push(NekoHostFormPage(existing: cfg)),
+        ),
         SettingsSection(
           title: l10n.remoteSshHosts,
           footer: Text(l10n.remoteSshRequirements),
@@ -1219,6 +1262,84 @@ class _RelayRow extends ConsumerWidget {
         ),
         chevron: false,
       ),
+    );
+  }
+}
+
+class _NekoHostsSection extends ConsumerWidget {
+  const _NekoHostsSection({
+    required this.active,
+    required this.onUse,
+    required this.onAdd,
+    required this.onEdit,
+  });
+
+  final HostRef active;
+  final void Function(HostRef) onUse;
+  final VoidCallback onAdd;
+  final void Function(NekoHostConfig) onEdit;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hosts = ref.watch(nekoHostsProvider.select((s) => s.hosts));
+    final identity = ref.watch(nekoIdentityProvider).value;
+    final available = NekoFfi.isAvailable;
+    final scheme = Theme.of(context).colorScheme;
+    return SettingsSection(
+      title: 'NekoTunnel (RustDesk 跨网隧道)',
+      footer: Text(
+        available
+            ? '通过 RustDesk ID 直连或中继到远端 Harness，免 SSH 与公网端口。'
+            : '当前运行环境未找到 nekotunnel 动态库（nekotunnel.dll / libnekotunnel.so）。',
+      ),
+      children: [
+        if (identity != null)
+          SettingsTile(
+            key: const ValueKey('neko-copy-pubkey'),
+            icon: AppIcons.copy,
+            tinted: false,
+            title: '本机 ID  ${identity.id}',
+            subtitle: '点按复制控制端公钥（可选绑定）',
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: identity.publicKey));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('已复制本机 NekoTunnel 公钥')),
+              );
+            },
+          ),
+        for (final h in hosts)
+          SettingsTile(
+            key: ValueKey('neko-host-${h.id}'),
+            icon: hostKindIcon(HostKind.neko),
+            title: h.name,
+            subtitle: 'ID: ${h.peerId} · ${h.route}',
+            onTap: available ? () => onUse(HostRef.neko(h.id, name: h.name)) : null,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (active == HostRef.neko(h.id))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Icon(AppIcons.selected, size: 20, color: scheme.primary),
+                  ),
+                IconButton(
+                  tooltip: '编辑',
+                  icon: const Icon(Icons.edit_outlined, size: 19),
+                  onPressed: () => onEdit(h),
+                ),
+              ],
+            ),
+            chevron: false,
+          ),
+        SettingsTile(
+          key: const ValueKey('neko-add-host'),
+          icon: AppIcons.add,
+          tinted: false,
+          title: '添加 NekoTunnel 主机',
+          subtitle: hosts.isEmpty ? '粘贴或扫码导入 RustDesk 服务器配置' : null,
+          onTap: onAdd,
+        ),
+      ],
     );
   }
 }

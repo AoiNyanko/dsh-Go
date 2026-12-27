@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../desktop/platform.dart';
 import '../desktop/this_computer.dart';
 import '../l10n/l10n.dart';
+import '../remote/neko/mode.dart' show nekoPeerProvider;
 import 'agent_backend_state.dart' show agentBackendsRefreshProvider;
 import 'agent_host_state.dart' show agentHostProvider;
 import 'agent_settings_state.dart';
@@ -360,6 +361,10 @@ List<HiveSource> _hiveSources(Ref ref, {required bool across}) {
   }
 
   final active = ref.watch(activeHostProvider), connection = ref.watch(activeConnectionProvider).value;
+  // A tunnel window has no local desktop Host or other paired computers.
+  if (ref.watch(nekoPeerProvider) != null) {
+    return [if (connection != null) source(active, connection, phone: false)];
+  }
   if (active.kind == HostKind.ssh && connection != null && ref.exists(agentHostProvider(active))) {
     ref.listen(agentHostProvider(active).select((v) => v.on || v.service != null), (_, next) {
       if (next && !ref.read(_observedSshAgentHostsProvider).contains(active.id)) {

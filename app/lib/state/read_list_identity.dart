@@ -186,6 +186,7 @@ final readListIdentityProvider = Provider<ReadListIdentity?>((ref) {
         epoch,
       ]);
     case HostKind.computer:
+    case HostKind.neko:
       // Nothing here vouches for who the lists belong to; they are read afresh.
       return null;
     case HostKind.ssh:

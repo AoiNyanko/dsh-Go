@@ -239,7 +239,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
   }
 
   /// Sets the window up and shows it where it was. Call once, before `runApp`.
-  Future<void> init({bool startMinimized = false}) async {
+  Future<void> init({bool startMinimized = false, bool tunnel = false}) async {
     if (!isDesktop) return;
     if (_isMacOS) {
       WidgetsBinding.instance.addObserver(this);
@@ -247,8 +247,9 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
       startMinimized = startMinimized || await _openedAtLogin();
     }
     final prefs = _prefs = await SharedPreferences.getInstance();
-    closeToTray.value = prefs.getBool(_closeToTrayKey) ?? true;
-    await _syncAutoStart();
+    // A tunnel window belongs to the launcher. Closing it releases its connection.
+    closeToTray.value = !tunnel && (prefs.getBool(_closeToTrayKey) ?? true);
+    if (!tunnel) await _syncAutoStart();
     // Resolve startup language before creating the tray menu so English systems never start with Chinese labels.
     AppLocale.use(
       AppLocale.resolve(
@@ -279,6 +280,7 @@ class DesktopWindow with WindowListener, TrayListener, WidgetsBindingObserver im
       },
     );
     isMaximized.value = !startMinimized && maximized;
+    if (tunnel) return;
     if (_isMacOS) await _showMenuBar(appL10n);
     await _initTray();
     if (startMinimized && !_trayReady) {

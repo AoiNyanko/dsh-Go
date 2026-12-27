@@ -107,7 +107,7 @@ android {
     // carry that API (no longer in android.jar). Device-test classpath only.
     useLibrary("android.test.base")
     useLibrary("android.test.runner")
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = providers.environmentVariable("ANDROID_NDK_VERSION").orNull ?: flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

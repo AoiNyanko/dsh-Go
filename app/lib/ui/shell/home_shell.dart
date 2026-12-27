@@ -16,6 +16,7 @@ import '../../desktop/ui/desktop_frame.dart';
 import '../../links/app_links.dart';
 import '../../pets/overlay_channel.dart' show petOverlayChannelProvider;
 import '../../pets/pet_overlay_bridge.dart';
+import '../../remote/neko/mode.dart';
 import '../../state/adaptive_layout_state.dart';
 import '../../state/android_features.dart';
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
@@ -317,7 +318,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
       ],
     ],
     // Daily update check + install resume (draws nothing).
-    const UpdateLaunchCheck(),
+    if (ref.watch(nekoPeerProvider) == null) const UpdateLaunchCheck(),
     // The voice model chosen during setup: download, resume, ready / failed notices (draws nothing).
     const VoiceModelHost(),
     // 公测版: once in a while, an invitation to star the project (draws nothing).

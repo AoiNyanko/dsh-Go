@@ -48,6 +48,7 @@ import 'desktop_sidebar.dart';
 import 'desktop_title_bar.dart';
 import 'devices_page.dart';
 import 'first_run.dart';
+import '../../remote/neko/mode.dart';
 import 'right_click.dart';
 import 'window_controls.dart' show windowControlsProvider;
 
@@ -134,6 +135,7 @@ class DesktopFrameState extends ConsumerState<DesktopFrame> with SingleTickerPro
   NavigatorState? get _front => _navigators[ref.read(desktopSectionProvider)]!.currentState;
 
   void show(DesktopSection section) {
+    if (section == DesktopSection.devices && ref.read(nekoPeerProvider) != null) return;
     if (section == DesktopSection.agents) {
       unawaited(ref.read(agentBackendsScanProvider.notifier).maybeRefresh());
     }

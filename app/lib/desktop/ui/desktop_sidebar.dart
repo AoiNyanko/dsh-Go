@@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../remote/neko/mode.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/agent_known_state.dart';
 import '../../state/agent_live_state.dart';
@@ -189,11 +190,12 @@ class _Nav extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final waiting = ref.watch(hiveProvider.select((h) => h.rooms.where((room) => room.question != null).length));
-    final online = ref.watch(thisComputerProvider.select((c) => c.gateway?.devices.where((d) => d.online).length)) ?? 0;
+    final tunnel = ref.watch(nekoPeerProvider) != null;
+    final online = tunnel ? 0 : ref.watch(thisComputerProvider.select((c) => c.gateway?.devices.where((d) => d.online).length)) ?? 0;
     final items = [
       (DesktopSection.chat, AppIcons.conversations, l10n.desktopChats, null),
       (DesktopSection.hive, AppIcons.hive, l10n.hiveTitle, waiting > 0 ? '$waiting' : null),
-      (DesktopSection.devices, AppIcons.computer, l10n.desktopDevices, online > 0 ? '$online' : null),
+      if (!tunnel) (DesktopSection.devices, AppIcons.computer, l10n.desktopDevices, online > 0 ? '$online' : null),
       (DesktopSection.agents, AppIcons.subagents, l10n.desktopAgents, null),
     ];
     final index = items.indexWhere((item) => item.$1 == section);
@@ -742,12 +744,17 @@ class _Foot extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
-    final (phase, hostName, online) = ref.watch(
+    final peer = ref.watch(nekoPeerProvider);
+    final (phase, hostName, online) = peer != null
+        ? (ThisComputerPhase.ready, 'NekoTunnel', ref.watch(nekoOnlineProvider).value == true ? 1 : 0)
+        : ref.watch(
       thisComputerProvider.select(
         (c) => (c.phase, c.gateway?.name ?? '', c.gateway?.devices.where((d) => d.online).length ?? 0),
       ),
     );
-    final (tone, line) = switch (phase) {
+    final (tone, line) = peer != null
+        ? (online > 0 ? StatusTone.ok : StatusTone.busy, online > 0 ? peer : l10n.remoteReconnecting)
+        : switch (phase) {
       ThisComputerPhase.starting => (StatusTone.busy, l10n.desktopStarting),
       ThisComputerPhase.failed => (StatusTone.error, l10n.desktopFailed),
       ThisComputerPhase.ready => (
@@ -809,7 +816,7 @@ class _Foot extends ConsumerWidget {
                   child: Tooltip(
                     message: open ? '' : '$name · $line',
                     child: DesktopHover(
-                      onTap: onDevices,
+                      onTap: peer == null ? onDevices : null,
                       semanticLabel: '$name，$line',
                       child: Stack(
                         children: [

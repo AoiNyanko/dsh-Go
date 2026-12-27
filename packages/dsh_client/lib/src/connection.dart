@@ -208,13 +208,16 @@ class DshConnection {
     this.hostHeader,
     this.cookie,
     HttpClient? httpClient,
+    HttpClient Function()? httpClientFactory,
     this.connectTimeout = const Duration(seconds: 10),
     this.requestTimeout = const Duration(seconds: 120),
     DshTracer? tracer,
   }) : baseUri = _normalizeBase(baseUri),
-       _http = httpClient ?? HttpClient(),
+       assert(httpClient == null || httpClientFactory == null),
+       _httpClientFactory = httpClientFactory,
+       _http = httpClient ?? httpClientFactory?.call() ?? HttpClient(),
        _ownsClient = httpClient == null,
-       _usesDefaultHttp = httpClient == null && HttpOverrides.current == null,
+       _usesDefaultHttp = httpClient == null && httpClientFactory == null && HttpOverrides.current == null,
        _tracer = tracer {
     if (_ownsClient) {
       _http
@@ -275,6 +278,8 @@ class DshConnection {
   /// Current session cookie; set by [login] or restored from storage.
   DshCookie? cookie;
 
+  // Bounded reads use disposable clients. They need the same transport as RPC.
+  final HttpClient Function()? _httpClientFactory;
   final HttpClient _http;
   final bool _ownsClient;
   final bool _usesDefaultHttp;
@@ -523,7 +528,7 @@ class DshConnection {
   }) async {
     if (maxBytes < 1) throw ArgumentError.value(maxBytes, 'maxBytes');
     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
-    final http = HttpClient()
+    final http = (_httpClientFactory?.call() ?? HttpClient())
       ..connectionTimeout = connectTimeout
       ..autoUncompress = autoUncompress;
     final unsubscribe = abort?._listen(() => http.close(force: true));

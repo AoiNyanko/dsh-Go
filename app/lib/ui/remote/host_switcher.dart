@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
+import '../../remote/neko/neko_host_config.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/computers_state.dart';
@@ -77,7 +78,9 @@ class HostChip extends ConsumerWidget {
 /// with its state; picking one makes it active. [onManage] opens the remote
 /// page.
 Future<void> showHostSheet(BuildContext context, {required VoidCallback onManage}) {
-  unawaited(ProviderScope.containerOf(context, listen: false).read(hostsProvider.notifier).ready);
+  final container = ProviderScope.containerOf(context, listen: false);
+  unawaited(container.read(hostsProvider.notifier).ready);
+  unawaited(container.read(nekoHostsProvider.notifier).ready);
   return showAppSheet<void>(context, isScrollControlled: true, builder: (sheet) => HostSheet(onManage: onManage));
 }
 
@@ -91,6 +94,7 @@ class HostSheet extends ConsumerWidget {
     final l10n = context.l10n;
     final active = ref.watch(activeHostProvider);
     final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
+    final nekoHosts = ref.watch(nekoHostsProvider.select((s) => s.hosts));
     final computers = ref.watch(computersProvider.select((s) => s.computers));
     final onThisComputer = ref.watch(thisHostPlaceProvider) != null;
     final account = ref.watch(relayAccountProvider).value;
@@ -160,6 +164,14 @@ class HostSheet extends ConsumerWidget {
                         onTap: () => pick(HostRef.computer(c.id)),
                       );
                     }(),
+                  for (final h in nekoHosts)
+                    _HostRow(
+                      host: HostRef.neko(h.id, name: h.name),
+                      title: h.name,
+                      subtitle: 'NekoTunnel · ${h.peerId}',
+                      active: active == HostRef.neko(h.id),
+                      onTap: () => pick(HostRef.neko(h.id, name: h.name)),
+                    ),
                   for (final h in ssh)
                     _HostRow(
                       host: HostRef.ssh(h.id),
@@ -202,12 +214,14 @@ class HostSheet extends ConsumerWidget {
                       },
                     ),
                   SettingsTile(
-                    icon: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty ? AppIcons.add : AppIcons.configure,
+                    icon: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty && nekoHosts.isEmpty
+                        ? AppIcons.add
+                        : AppIcons.configure,
                     tinted: false,
-                    title: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty
+                    title: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty && nekoHosts.isEmpty
                         ? l10n.remoteConnectComputer
                         : l10n.remoteManageHosts,
-                    subtitle: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty
+                    subtitle: ssh.isEmpty && unmergedRelays.isEmpty && computers.isEmpty && nekoHosts.isEmpty
                         ? l10n.remoteConnectionMethods
                         : null,
                     onTap: () {

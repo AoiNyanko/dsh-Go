@@ -1,5 +1,17 @@
 # dsh-Go 架构与代码地图
 
+## NekoTunnel 接入
+
+独立版从“远程主机”选择 HostKind.neko。app/lib/remote/neko 下的 neko_host_form.dart 和 neko_server.dart 处理 RustDesk 服务器配置，neko_host_config.dart 只将主机参数写入偏好设置，口令单独进入 SecureSecretStore。动态验证码只供一次连接使用。neko_host_link.dart 用 neko_ffi.dart 开启命名服务，通过 DshHttpCarrier 复用会话与事件 UI。packages/dsh_client/lib/src/connection.dart 的 httpClientFactory 同时应用于普通请求、附件和 WebSocket。每条本机连接先提交动态库返回的临时凭据，网络中断后不重发变更操作。离线检查见 app/tool/neko_transport_check.dart。
+
+### 启动器配套版本
+
+隧道窗口的 Hive 仅使用当前远端会话，不启动本机 Host，也不连接其他已配对的电脑。窗口探针的 readback 模式仅检查样例会话中已有的两轮回复。
+
+Windows 配套包使用 `--dart-define=NEKO_TUNNEL_ONLY=true` 构建。必须从已登录的启动器打开。隧道窗口关闭即退出，跳过托盘、自动更新检查和本机开机启动设置，避免复用过期连接。普通安装包仍可独立运行。
+
+桌面启动器只向新进程传递一次本地访问能力 `NEKO_BRIDGE`。入口 `app/lib/main.dart` 在启动本地引擎之前选择 `app/lib/remote/neko/desktop.dart`。该窗口通过 `bridge.dart` 将受限回环连接交给 `DshHttpCarrier`，沿用原有会话、事件和终端 API。`mode.dart` 为侧栏提供已选设备和连接状态。启动参数没有该能力时，原本的主机和配对路径不变。联调用 `app/tool/neko_probe.dart` 与 `app/tool/neko_window_probe.dart`。
+
 > 源码与测试是唯一事实源；本文与源码冲突时以源码为准。本文仅记录跨端通用结构，不写易过期的数量统计或私有环境假设。
 
 ## 给 AI Agent 的读图与改码导航协议
