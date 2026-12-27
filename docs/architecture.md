@@ -2,7 +2,7 @@
 
 ## NekoTunnel 接入
 
-独立版在「远程主机」添加设备，从「切换主机」或桌面侧栏底部切换。`app/lib/ui/remote/neko_connect.dart` 在登录并读到 `session/list` 后才切换，取消或失败时保留原对话。切回 NekoTunnel 主机时恢复本次运行中仍存在的上次会话。`chatDraftKey` 按主机与会话隔离草稿，包含新对话。
+独立版在「远程主机」添加设备，从「切换主机」或桌面侧栏底部切换。`app/lib/ui/remote/neko_connect.dart` 在登录并读到 `session/list` 后才切换，取消或失败时保留原对话。切回 NekoTunnel 主机时恢复本次运行中仍存在的上次会话。`chatDraftKey` 按主机与会话隔离草稿，包含新对话。NekoTunnel 网络详情展示已连接会话协商出的路径。未知或已断开的路径显示为尚未确认，界面不提供 WebRTC 测量。
 
 `app/lib/remote/neko/` 处理服务器配置和凭据。口令默认只用一次，勾选「记住固定口令」才写入安全存储。新设备留空请求机主同意，编辑已保存设备可显式清除原口令。动态验证码仅供一次登录。`neko_host_link.dart` 经 `neko_ffi.dart` 建立命名服务隧道，普通请求、附件和 WebSocket 经 `DshHttpCarrier` 复用该连接，每条回环连接先提交临时凭据。
 

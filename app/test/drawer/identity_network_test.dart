@@ -191,6 +191,47 @@ void main() {
     expect(switches, 1);
   });
 
+  for (final path in [RelayPath.lan, RelayPath.p2p, RelayPath.relay, null]) {
+    testWidgets('NekoTunnel shows only the negotiated path (${path?.name ?? 'unknown'})', (tester) async {
+      await _pump(
+        tester,
+        host: const HostRef.neko('neko-workstation'),
+        status: HostLinkStatus(HostLinkPhase.connected, path: path),
+      );
+      await tester.tap(find.byKey(_detailsKey));
+      await _frames(tester);
+      final sheet = find.byType(RemoteNetworkDetailsSheet);
+      expect(find.descendant(of: sheet, matching: find.text('NekoTunnel')), findsOneWidget);
+      expect(
+        find.descendant(of: sheet, matching: find.text(path?.label ?? appL10n.remoteNetworkUnknownPath)),
+        findsOneWidget,
+      );
+      expect(find.text('SSH'), findsNothing);
+      expect(find.text(appL10n.hostDetailsSshNetworkHint), findsNothing);
+      expect(find.text(appL10n.remoteNetworkMeasure), findsNothing);
+      expect(find.text(appL10n.remoteNetworkRoundTripTime), findsNothing);
+    });
+  }
+
+  testWidgets('NekoTunnel clears the previous route after disconnection', (tester) async {
+    final updates = StreamController<HostLinkStatus>();
+    addTearDown(updates.close);
+    await _pump(
+      tester,
+      host: const HostRef.neko('neko-workstation'),
+      status: const HostLinkStatus(HostLinkPhase.connected, path: RelayPath.relay),
+      changes: updates.stream,
+    );
+    await tester.tap(find.byKey(_detailsKey));
+    await _frames(tester);
+    expect(find.text(RelayPath.relay.label), findsOneWidget);
+    updates.add(const HostLinkStatus(HostLinkPhase.failed, path: RelayPath.relay));
+    await _frames(tester);
+    final sheet = find.byType(RemoteNetworkDetailsSheet);
+    expect(find.descendant(of: sheet, matching: find.text(RelayPath.relay.label)), findsNothing);
+    expect(find.descendant(of: sheet, matching: find.text(appL10n.remoteNetworkUnknownPath)), findsOneWidget);
+  });
+
   testWidgets('SSH details do not claim automatic routing or expose a synthetic P2P measurement', (tester) async {
     await _pump(
       tester,

@@ -63,11 +63,18 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
     final status = ref.watch(hostLinkStatusProvider(widget.host)).value ?? HostLinkStatus.idle;
     final name = ref.watch(hostNameProvider(widget.host)) ?? l10n.commonRemoteHost;
     final relay = widget.host.kind == HostKind.relay;
+    final neko = widget.host.kind == HostKind.neko;
     // No WebRTC there (hostsProvider's peer connector): the relay isn't a fallback.
     final ohos = ref.watch(operatingSystemProvider) == 'ohos';
     final connected = status.isConnected;
     final network = connected && relay ? status.network : null;
-    final path = connected && relay ? network?.path ?? status.path : null;
+    final path = connected && (relay || neko) ? network?.path ?? status.path : null;
+    final connectionType = switch (widget.host.kind) {
+      HostKind.relay => 'DSH Remote',
+      HostKind.neko => 'NekoTunnel',
+      HostKind.ssh => 'SSH',
+      HostKind.local || HostKind.computer => null,
+    };
     final observedAt = network?.observedAt?.toLocal();
     final material = MaterialLocalizations.of(context);
     final observedLabel = observedAt == null
@@ -88,19 +95,20 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SheetHeader(l10n.remoteNetworkDetails),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 12),
-              child: Text(
-                relay
-                    ? '${ohos ? l10n.harmonyNetworkRelayOnly : l10n.remoteNetworkAutomatic}\n${l10n.remoteNetworkSnapshotHint}'
-                    : l10n.hostDetailsSshNetworkHint,
-                style: TextStyle(color: colors.textTertiary),
+            if (relay || widget.host.kind == HostKind.ssh)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(kSheetGutter, 0, kSheetGutter, 12),
+                child: Text(
+                  relay
+                      ? '${ohos ? l10n.harmonyNetworkRelayOnly : l10n.remoteNetworkAutomatic}\n${l10n.remoteNetworkSnapshotHint}'
+                      : l10n.hostDetailsSshNetworkHint,
+                  style: TextStyle(color: colors.textTertiary),
+                ),
               ),
-            ),
             SheetGroup(
               children: [
                 _NetworkValue(label: l10n.remoteHost, value: name),
-                _NetworkValue(label: l10n.hostDetailsConnectionType, value: relay ? 'DSH Remote' : 'SSH'),
+                if (connectionType != null) _NetworkValue(label: l10n.hostDetailsConnectionType, value: connectionType),
                 _NetworkValue(label: l10n.commonStatus, value: status.summary),
                 _NetworkValue(
                   label: l10n.remoteNetworkCurrentPath,
@@ -108,8 +116,10 @@ class _RemoteNetworkDetailsSheetState extends ConsumerState<RemoteNetworkDetails
                       ? 'SSH'
                       : path?.label ?? l10n.remoteNetworkUnknownPath,
                 ),
-                _NetworkValue(label: l10n.remoteNetworkConnectDuration, value: timing(network?.connectDuration)),
-                _NetworkValue(label: l10n.remoteNetworkRoundTripTime, value: timing(network?.roundTripTime)),
+                if (!neko) ...[
+                  _NetworkValue(label: l10n.remoteNetworkConnectDuration, value: timing(network?.connectDuration)),
+                  _NetworkValue(label: l10n.remoteNetworkRoundTripTime, value: timing(network?.roundTripTime)),
+                ],
                 if (relay && connected && path != null && path != RelayPath.relay) ...[
                   _NetworkValue(label: l10n.remoteNetworkLocalIpVersion, value: ipVersion(network?.localIpVersion)),
                   _NetworkValue(label: l10n.remoteNetworkRemoteIpVersion, value: ipVersion(network?.remoteIpVersion)),

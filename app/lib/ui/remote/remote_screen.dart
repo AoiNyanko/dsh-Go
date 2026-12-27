@@ -455,6 +455,7 @@ class _ActiveCard extends ConsumerWidget {
       }
     }
     final failed = status.phase == HostLinkPhase.failed && error != null;
+    final showNetwork = status.isConnected && (active.kind == HostKind.relay || active.kind == HostKind.neko);
     // No runtime on this phone: 本机 is nowhere to go back to.
     final canGoLocal =
         defaultHost.isThisComputer || ref.watch(localRuntimeProvider.select((s) => !s.status.runtimeMissing));
@@ -462,9 +463,7 @@ class _ActiveCard extends ConsumerWidget {
       leading: OverviewGlyph(hostKindIcon(active.kind), tint: hostKindTint(active.kind)),
       title: Text(l10n.remoteActiveHost(name)),
       subtitle: InkWell(
-        onTap: active.kind == HostKind.relay && status.isConnected
-            ? () => showRemoteNetworkDetails(context, active)
-            : null,
+        onTap: showNetwork ? () => showRemoteNetworkDetails(context, active) : null,
         child: Row(
           children: [
             AnimatedStatusDot(tone: view.tone, size: 7),
@@ -472,7 +471,7 @@ class _ActiveCard extends ConsumerWidget {
             Flexible(
               child: Text(_statusLine(status, view, ssh?.address), maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
-            if (active.kind == HostKind.relay && status.isConnected) ...[
+            if (showNetwork) ...[
               const SizedBox(width: 6),
               Tooltip(message: l10n.remoteNetworkDetails, child: const Icon(AppIcons.info, size: 16)),
             ],

@@ -52,11 +52,12 @@ class NekoHostLink implements HostLink {
     _statusController.add(next);
   }
 
-  RelayPath _mapPath(String path) => switch (path) {
+  RelayPath? _mapPath(String path) => switch (path) {
     'lan' => RelayPath.lan,
     'quic' || 'quic6' || 'tcp-punch' => RelayPath.p2p,
     'hbbr' => RelayPath.relay,
-    _ => RelayPath.direct,
+    'direct' => RelayPath.direct,
+    _ => null,
   };
 
   @override
