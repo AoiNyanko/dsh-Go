@@ -103,7 +103,8 @@ class HostSheet extends ConsumerWidget {
     final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
 
     Future<void> pick(HostRef host) async {
-      if (host == active) {
+      if (host == active &&
+          !(host.kind == HostKind.neko && ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.failed)) {
         Navigator.of(context).pop();
         return;
       }

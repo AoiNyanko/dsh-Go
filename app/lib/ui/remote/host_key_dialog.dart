@@ -8,6 +8,7 @@ import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_dialog.dart';
 import '../theme/theme.dart';
+import 'neko_connect.dart';
 
 /// "信任这台主机？" — trust on first use. Shows the fingerprint to compare and
 /// how to read it on the computer. Returns true to pin and continue.
@@ -137,6 +138,7 @@ Future<bool> ensureSshHostKeyPinned(BuildContext context, WidgetRef ref, SshHost
 /// is checked first (read key → ask → pin), so background reconnects never
 /// need to ask. Returns false when the person backed out or it failed.
 Future<bool> activateHost(BuildContext context, WidgetRef ref, HostRef host) async {
+  if (host.kind == HostKind.neko) return activateNekoHost(context, ref, host);
   if (host.kind == HostKind.ssh) {
     final config = ref.read(hostsProvider).sshById(host.id);
     if (config == null) return false;

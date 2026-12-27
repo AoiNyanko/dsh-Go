@@ -2,7 +2,11 @@
 
 ## NekoTunnel 接入
 
-独立版从“远程主机”选择 HostKind.neko。app/lib/remote/neko 下的 neko_host_form.dart 和 neko_server.dart 处理 RustDesk 服务器配置，neko_host_config.dart 只将主机参数写入偏好设置，口令单独进入 SecureSecretStore。动态验证码只供一次连接使用。neko_host_link.dart 用 neko_ffi.dart 开启命名服务，通过 DshHttpCarrier 复用会话与事件 UI。packages/dsh_client/lib/src/connection.dart 的 httpClientFactory 同时应用于普通请求、附件和 WebSocket。每条本机连接先提交动态库返回的临时凭据，网络中断后不重发变更操作。离线检查见 app/tool/neko_transport_check.dart。
+独立版在「远程主机」添加设备，从「切换主机」或桌面侧栏底部切换。`app/lib/ui/remote/neko_connect.dart` 在登录并读到 `session/list` 后才切换，取消或失败时保留原对话。切回 NekoTunnel 主机时恢复本次运行中仍存在的上次会话。`chatDraftKey` 按主机与会话隔离草稿，包含新对话。
+
+`app/lib/remote/neko/` 处理服务器配置和凭据。口令默认只用一次，勾选「记住固定口令」才写入安全存储。新设备留空请求机主同意，编辑已保存设备可显式清除原口令。动态验证码仅供一次登录。`neko_host_link.dart` 经 `neko_ffi.dart` 建立命名服务隧道，普通请求、附件和 WebSocket 经 `DshHttpCarrier` 复用该连接，每条回环连接先提交临时凭据。
+
+机主单独授权当前连接后，可在「远程主机 → 接入申请」查看、同意或拒绝请求。`neko_requests.dart` 只用现有句柄调用 `neko_bridge_requests`，断线后需重新授权。回归见 `app/test/remote/neko_switch_test.dart`，隔离联调见 `app/test/remote/neko_live.dart`，离线检查见 `app/tool/neko_transport_check.dart`。
 
 ### 启动器配套版本
 
@@ -145,7 +149,8 @@ flowchart LR
     Conn -->|本机| Local["127.0.0.1 token -> cookie (DshHttpCarrier)"]
     Conn -->|SSH| SSH["dartssh2 本地转发 (DshHttpCarrier)"]
     Conn -->|Relay| Relay["dsh_remote: Relay WS + WebRTC + Noise IK (RemoteTunnelCarrier)"]
-    Local & SSH & Relay --> Carrier["统一 DshCarrier -> DshClient"]
+    Conn -->|NekoTunnel| Neko["neko_host_link.dart + FFI 回环隧道 (DshHttpCarrier)"]
+    Local & SSH & Relay & Neko --> Carrier["统一 DshCarrier -> DshClient"]
     Carrier -->|POST /api/session/prompt| RPC["DshRpc (unary)"]
     Carrier -->|WS /api/remote.mux $events| Mux["DshMux -> watch() -> ChatTranscript -> ChatState -> ChatRowsCache"]
 ```

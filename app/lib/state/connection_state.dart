@@ -846,7 +846,7 @@ AsyncValue<HostConnection?> _connectionForHost(Ref ref, HostRef host) {
       return ref.watch(remoteConnectionProvider(host));
     case HostKind.neko:
       final known = ref.watch(nekoHostsProvider.select((s) => !s.loaded || s.byId(host.id) != null));
-      if (!known) return defaultConnection();
+      if (!known) return const AsyncData(null);
       if (!ref.watch(nekoHostsProvider.select((s) => s.loaded))) return const AsyncLoading();
       return ref.watch(remoteConnectionProvider(host));
   }

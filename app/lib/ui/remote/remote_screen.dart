@@ -34,6 +34,7 @@ import 'host_key_dialog.dart';
 import 'host_status.dart';
 import 'link_progress.dart';
 import 'network_details_sheet.dart';
+import 'neko_requests.dart';
 import 'pairing_page.dart';
 import 'relay_credit.dart';
 import 'relay_login_sheet.dart';
@@ -87,34 +88,6 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
   }
 
   Future<void> _use(HostRef host) async {
-    if (host.kind == HostKind.neko) {
-      final config = ref.read(nekoHostsProvider).byId(host.id);
-      final active = ref.read(activeHostProvider) == host;
-      if (config != null && config.requireOtp &&
-          (!active || ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.failed)) {
-        String value = '';
-        final code = await showDialog<String>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text('动态验证码 · ${config.peerId}'),
-            content: TextField(
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              onChanged: (text) => value = text,
-              onSubmitted: (text) { if (text.length == 6) Navigator.pop(context, text); },
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-              TextButton(onPressed: () { if (value.length == 6) Navigator.pop(context, value); }, child: const Text('连接')),
-            ],
-          ),
-        );
-        if (code == null || !mounted) return;
-        ref.read(nekoHostsProvider.notifier).supplyOtp(config, code);
-      }
-    }
     final navigator = Navigator.of(context);
     if (ref.read(activeHostProvider) == host) {
       // Tapping the active host after a failure: confirm trust if that was
@@ -124,7 +97,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
         navigator.maybePop();
         return;
       }
-      if (await activateHost(context, ref, host)) {
+      if (await activateHost(context, ref, host) && mounted && host.kind != HostKind.neko) {
         ref.read(remoteConnectionProvider(host).notifier).retry();
       }
       return;
@@ -310,7 +283,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
           title: l10n.remoteConnectionSettings,
           children: [
             // Only meaningful once there is a host to come back to.
-            if (ssh.isNotEmpty || signedIn)
+            if (ssh.isNotEmpty || signedIn || ref.watch(nekoHostsProvider.select((s) => s.hosts.isNotEmpty)))
               SettingsSwitchTile(
                 key: const ValueKey('remote-auto-connect'),
                 spot: Spots.remoteAutoConnect,
@@ -474,7 +447,13 @@ class _ActiveCard extends ConsumerWidget {
         error?.kind == HostLinkErrorKind.hostKeyMismatch &&
         matchedRelay != null;
     final needsTrust = needsRelayTrust || needsComputerRelayTrust;
-    void reconnect() => ref.read(remoteConnectionProvider(active).notifier).retry();
+    void reconnect() {
+      if (active.kind == HostKind.neko) {
+        unawaited(activateHost(context, ref, active));
+      } else {
+        ref.read(remoteConnectionProvider(active).notifier).retry();
+      }
+    }
     final failed = status.phase == HostLinkPhase.failed && error != null;
     // No runtime on this phone: 本机 is nowhere to go back to.
     final canGoLocal =
@@ -1293,6 +1272,7 @@ class _NekoHostsSection extends ConsumerWidget {
             : '当前运行环境未找到 nekotunnel 动态库（nekotunnel.dll / libnekotunnel.so）。',
       ),
       children: [
+        if (active.kind == HostKind.neko) NekoRequestsTile(active),
         if (identity != null)
           SettingsTile(
             key: const ValueKey('neko-copy-pubkey'),

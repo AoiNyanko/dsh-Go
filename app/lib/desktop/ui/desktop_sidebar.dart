@@ -31,6 +31,8 @@ import '../../state/agent_known_state.dart';
 import '../../state/agent_live_state.dart';
 import '../../state/drawer_view_state.dart';
 import '../../state/hive_state.dart';
+import '../../state/hosts_state.dart';
+import '../../state/connection_state.dart' show hostNameProvider;
 import '../../state/update_state.dart';
 import '../../state/workspaces_state.dart';
 import '../../ui/chat/agent/agent_mark.dart';
@@ -38,6 +40,9 @@ import '../../ui/common/scroll_edge_fade.dart';
 import '../../ui/common/status_dot.dart';
 import '../../ui/remote/channels/agent_route_chip.dart';
 import '../../ui/remote/channels/channel_bits.dart' show agentHasChannels;
+import '../../ui/remote/host_status.dart';
+import '../../ui/remote/host_switcher.dart';
+import '../../ui/remote/remote_screen.dart';
 import '../../ui/shell/drawer/drawer_actions.dart' show openDrawerViewOptions;
 import '../../ui/shell/drawer/drawer_filter_bar.dart';
 import '../../ui/shell/sessions_drawer.dart';
@@ -166,7 +171,13 @@ class DesktopSidebar extends ConsumerWidget {
         if (onUpdate != null) _UpdatePill(fold: foldAnim, onTap: onUpdate!),
         _Foot(
           fold: foldAnim,
-          onDevices: () => onSection(DesktopSection.devices),
+          onSwitch: () async {
+            final before = ref.read(activeHostProvider);
+            await showHostSheet(context, onManage: () {
+              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const RemoteScreen()));
+            });
+            if (context.mounted && before != ref.read(activeHostProvider)) onChatShown();
+          },
           onFeatures: onFeatures,
           onSettings: onSettings,
         ),
@@ -734,10 +745,10 @@ class _UpdatePill extends ConsumerWidget {
 
 /// This computer: whether its host runs and who is connected; opens 设备.
 class _Foot extends ConsumerWidget {
-  const _Foot({required this.fold, required this.onDevices, required this.onFeatures, required this.onSettings});
+  const _Foot({required this.fold, required this.onSwitch, required this.onFeatures, required this.onSettings});
 
   final Animation<double> fold;
-  final VoidCallback onDevices;
+  final VoidCallback onSwitch;
   final VoidCallback onFeatures;
   final VoidCallback onSettings;
 
@@ -752,7 +763,11 @@ class _Foot extends ConsumerWidget {
         (c) => (c.phase, c.gateway?.name ?? '', c.gateway?.devices.where((d) => d.online).length ?? 0),
       ),
     );
-    final (tone, line) = peer != null
+    final active = ref.watch(activeHostProvider);
+    final remote = peer == null && !active.isThisComputer && !active.isLocal ? watchHostStatus(ref, active) : null;
+    final (tone, line) = remote != null
+        ? (remote.tone, remote.label)
+        : peer != null
         ? (online > 0 ? StatusTone.ok : StatusTone.busy, online > 0 ? peer : l10n.remoteReconnecting)
         : switch (phase) {
       ThisComputerPhase.starting => (StatusTone.busy, l10n.desktopStarting),
@@ -762,7 +777,9 @@ class _Foot extends ConsumerWidget {
         online > 0 ? l10n.desktopDevicesOnline(online) : l10n.desktopNoDeviceOnline,
       ),
     };
-    final name = hostName.isNotEmpty ? hostName : l10n.desktopThisComputer;
+    final name = remote != null
+        ? ref.watch(hostNameProvider(active)) ?? l10n.commonRemoteHost
+        : hostName.isNotEmpty ? hostName : l10n.desktopThisComputer;
     final dotLeft = DesktopSidebar.iconCentre - DesktopSidebar.edge - 4;
     final dot = StatusDot(tone: tone);
     final labels = Column(
@@ -814,9 +831,9 @@ class _Foot extends ConsumerWidget {
                   top: 0,
                   height: 44,
                   child: Tooltip(
-                    message: open ? '' : '$name · $line',
+                    message: peer == null ? l10n.remoteSwitchHost : '$name · $line',
                     child: DesktopHover(
-                      onTap: peer == null ? onDevices : null,
+                      onTap: peer == null ? onSwitch : null,
                       semanticLabel: '$name，$line',
                       child: Stack(
                         children: [
