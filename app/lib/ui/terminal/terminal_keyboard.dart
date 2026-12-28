@@ -148,7 +148,8 @@ class TerminalKeyboardState extends State<TerminalKeyboard> with TextInputClient
     }
     final connection = TextInput.attach(
       this,
-      const TextInputConfiguration(
+      TextInputConfiguration(
+        viewId: View.of(context).viewId,
         inputAction: TextInputAction.newline,
         keyboardAppearance: Brightness.dark,
         autocorrect: false,

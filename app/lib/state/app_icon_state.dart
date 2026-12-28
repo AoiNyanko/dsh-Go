@@ -34,15 +34,17 @@ enum AppIcon {
 
 /// What the launcher shows, and the shape it cuts icons to.
 class AppIconState {
-  const AppIconState({required this.current, this.mask});
+  const AppIconState({required this.current, this.mask, this.previews = const {}});
 
   final AppIcon current;
+  final Map<AppIcon, Uint8List> previews;
 
   /// The system's adaptive-icon mask as a closed outline, x and y in 0…1
   /// (`[x0, y0, x1, y1, …]`); null when unknown.
   final List<double>? mask;
 
-  AppIconState copyWith({AppIcon? current}) => AppIconState(current: current ?? this.current, mask: mask);
+  AppIconState copyWith({AppIcon? current}) =>
+      AppIconState(current: current ?? this.current, mask: mask, previews: previews);
 }
 
 /// The native side (`dsh/launcher_icon`).
@@ -61,6 +63,10 @@ class LauncherIconChannel {
       final mask = raw?['mask'];
       return AppIconState(
         current: current,
+        previews: {
+          for (final icon in AppIcon.values)
+            if (raw?[icon.name] case final Uint8List bytes) icon: bytes,
+        },
         mask: mask is List && mask.length >= 6 && mask.every((v) => v is num)
             ? List.unmodifiable([for (final v in mask) (v as num).toDouble()])
             : null,

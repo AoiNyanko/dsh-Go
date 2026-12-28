@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -71,6 +72,7 @@ class AppIconPicker extends ConsumerWidget {
                     icon: choice,
                     size: icon,
                     mask: state?.mask,
+                    preview: state?.previews[choice],
                     selected: state?.current == choice,
                     onTap: state == null || state.current == choice
                         ? null
@@ -108,6 +110,7 @@ class _Option extends StatelessWidget {
     required this.icon,
     required this.size,
     required this.mask,
+    required this.preview,
     required this.selected,
     required this.onTap,
   });
@@ -115,6 +118,7 @@ class _Option extends StatelessWidget {
   final AppIcon icon;
   final double size;
   final List<double>? mask;
+  final Uint8List? preview;
   final bool selected;
   final VoidCallback? onTap;
 
@@ -149,7 +153,9 @@ class _Option extends StatelessWidget {
               child: SizedBox.square(
                 dimension: AppIconPicker.extent(size),
                 child: Center(
-                  child: AppIconPreview(icon, size: size, mask: mask),
+                  child: preview == null
+                      ? AppIconPreview(icon, size: size, mask: mask)
+                      : Image.memory(preview!, width: size, height: size, filterQuality: FilterQuality.high),
                 ),
               ),
             ),

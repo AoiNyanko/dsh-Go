@@ -140,11 +140,7 @@ class NekoHostLink implements HostLink {
           _onDisconnected('Harness 事件流断开');
         }
       });
-      _watchdog = Timer.periodic(const Duration(seconds: 5), (_) {
-        if (_handle > 0 && !NekoFfi.isAlive(_handle) && !_closed) {
-          _onDisconnected('NekoTunnel 会话已断开');
-        }
-      });
+      _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => kick());
       _emit(
         HostLinkStatus(
           HostLinkPhase.connected,
@@ -223,9 +219,10 @@ class NekoHostLink implements HostLink {
 
   @override
   void kick() {
-    if (_closed || _cancelled) return;
-    if (_status.phase == HostLinkPhase.failed && _status.error?.kind != HostLinkErrorKind.authFailed) {
-      unawaited(open().then<void>((_) {}, onError: (_) {}));
+    // A lost bridge may have been disconnected by its owner. A resume event
+    // can check an existing session, but only a user action may request a new one.
+    if (!_closed && _status.isConnected && _handle > 0 && !NekoFfi.isAlive(_handle)) {
+      _onDisconnected('NekoTunnel 会话已断开');
     }
   }
 

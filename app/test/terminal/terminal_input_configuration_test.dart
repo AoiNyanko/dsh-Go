@@ -19,6 +19,7 @@ void main() {
     final attach = backend.attachOf(backend.created.single['id']! as String);
     final configuration = tester.testTextInput.setClientArgs!;
 
+    expect(configuration['viewId'], tester.view.viewId);
     expect(configuration['inputType']['name'], 'TextInputType.text');
     expect(configuration['obscureText'], isFalse);
     // Flutter's Android bridge also sets VISIBLE_PASSWORD when suggestions

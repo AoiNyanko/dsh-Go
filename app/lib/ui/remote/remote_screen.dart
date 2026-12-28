@@ -35,6 +35,7 @@ import 'host_status.dart';
 import 'link_progress.dart';
 import 'network_details_sheet.dart';
 import 'neko_requests.dart';
+import 'neko_share.dart';
 import 'pairing_page.dart';
 import 'relay_credit.dart';
 import 'relay_login_sheet.dart';
@@ -1271,7 +1272,8 @@ class _NekoHostsSection extends ConsumerWidget {
             : '当前运行环境未找到 nekotunnel 动态库（nekotunnel.dll / libnekotunnel.so）。',
       ),
       children: [
-        if (active.kind == HostKind.neko) NekoRequestsTile(active),
+        if (active.kind == HostKind.neko) NekoHostActions(active),
+        if (available) const NekoShareTile(),
         if (identity != null)
           SettingsTile(
             key: const ValueKey('neko-copy-pubkey'),

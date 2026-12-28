@@ -25,7 +25,12 @@ val hasWholeReleaseKey = listOf("storeFile", "keyAlias").all { !keyProps.getProp
 // Both install next to the released app with the same signing key.
 val sideBuild = providers.environmentVariable("DSH_SIDE_BUILD").orNull == "1"
 val runBuild = providers.environmentVariable("DSH_RUN_BUILD").orNull == "1"
-check(!(sideBuild && runBuild)) { "DSH_SIDE_BUILD and DSH_RUN_BUILD cannot both be 1" }
+// Opt-in distribution. Keep the Kotlin namespace and all existing install tracks.
+val aoiBuild = providers.environmentVariable("DSH_AOI_BUILD").orNull == "1"
+check(listOf(sideBuild, runBuild, aoiBuild).count { it } <= 1) {
+    "Select only one of DSH_SIDE_BUILD, DSH_RUN_BUILD and DSH_AOI_BUILD"
+}
+val appId = if (aoiBuild) "io.aoinyanko.dshapp" else "io.github.ccch1mneyyy.dsh_app"
 val variantSuffix = when {
     runBuild -> ".run"
     sideBuild -> ".test"
@@ -36,7 +41,7 @@ val variantSuffix = when {
 // warm amber adaptive-icon background (registered further down).
 abstract class VariantResources : DefaultTask() {
     @get:InputFile abstract val sourceShortcuts: RegularFileProperty
-    @get:Input abstract val suffix: Property<String>
+    @get:Input abstract val targetPackage: Property<String>
     @get:Input abstract val generateRunIconBackground: Property<Boolean>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
@@ -49,7 +54,7 @@ abstract class VariantResources : DefaultTask() {
         val xmlDir = root.resolve("xml")
         xmlDir.mkdirs()
         xmlDir.resolve("shortcuts.xml").writeText(
-            text.replace(main, "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app${suffix.get()}\""))
+            text.replace(main, "android:targetPackage=\"${targetPackage.get()}\""))
         if (generateRunIconBackground.get()) {
             val drawableDir = root.resolve("drawable")
             drawableDir.mkdirs()
@@ -119,9 +124,10 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.github.ccch1mneyyy.dsh_app"
+        applicationId = appId
         if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
         manifestPlaceholders["appLabel"] = when {
+            aoiBuild -> "DSH Go"
             runBuild -> "DSH Run"
             sideBuild -> "DSH Go 测试"
             else -> "DSH Go"
@@ -148,6 +154,11 @@ android {
     }
 
     sourceSets {
+        if (aoiBuild) {
+            matching { it.name in setOf("debug", "profile", "release") }.configureEach {
+                res.srcDir("src/aoi/res")
+            }
+        }
         getByName("main") {
             jniLibs.srcDir(File(tawcrootOut, "jniLibs"))
             jniLibs.srcDir(File(rootPtyOut, "jniLibs"))
@@ -277,12 +288,16 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:150.7871.04")
 }
 
-if (variantSuffix.isNotEmpty()) {
+if (aoiBuild || variantSuffix.isNotEmpty()) {
     val variantResources = tasks.register<VariantResources>("variantResources") {
         sourceShortcuts.set(file("src/main/res/xml/shortcuts.xml"))
-        suffix.set(variantSuffix)
+        targetPackage.set(appId + variantSuffix)
         generateRunIconBackground.set(runBuild)
-        outputDir.set(layout.buildDirectory.dir(if (runBuild) "generated/run-res" else "generated/side-res"))
+        outputDir.set(layout.buildDirectory.dir(when {
+            aoiBuild -> "generated/aoi-res"
+            runBuild -> "generated/run-res"
+            else -> "generated/side-res"
+        }))
     }
     // Generated resources sit above main's for every side/run variant.
     androidComponents.onVariants(androidComponents.selector().all()) { variant ->

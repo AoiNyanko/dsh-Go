@@ -176,6 +176,29 @@ void main() {
     expect(store.values, isEmpty);
   });
 
+  test('resuming a failed tunnel never requests credentials until the user retries', () async {
+    final kicks = StreamController<void>.broadcast(sync: true);
+    addTearDown(kicks.close);
+    var attempts = 0;
+    final link = NekoHostLink(
+      config: _config,
+      kicks: kicks.stream,
+      loadPassword: () async {
+        attempts++;
+        throw StateError('credential store offline');
+      },
+    );
+    addTearDown(link.close);
+    await expectLater(link.open(), throwsA(isA<HostLinkError>()));
+    expect(link.status.phase, HostLinkPhase.failed);
+    kicks.add(null);
+    await Future<void>.delayed(Duration.zero);
+    expect(attempts, 1);
+    link.retry();
+    await Future<void>.delayed(Duration.zero);
+    expect(attempts, 2);
+  });
+
   test('cancelling an active retry before credential lookup finishes skips the native handshake', () async {
     final credential = Completer<String?>();
     final link = NekoHostLink(config: _config, loadPassword: () => credential.future);

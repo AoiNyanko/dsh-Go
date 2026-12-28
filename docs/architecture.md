@@ -2,9 +2,19 @@
 
 ## NekoTunnel 接入
 
+独立 Android 包可在本机引擎正常启动后，从「远程主机 → 共享本机 Harness」手动开启被控。首次使用粘贴 RustDesk 服务器配置。本机共享的 ID、私有配置和控制端身份相互独立。共享会授予通过验证的设备完整 Harness 操作权限，含工具、文件和终端。停止共享不影响出站连接。引擎退出或重新启动后需重新开启，安全模式不加载共享插件。Android 终止应用进程时共享也会停止。
+
+构建前须放入匹配架构并导出 `neko_host_command` 的 NekoTunnel 0.1.1 动态库。Android 资源目录 `app/android/app/src/main/assets/neko/` 下的 `sdk.mjs` 与 `bridge/harness.mjs` 来自 [NekoTunnel 0.1.1](https://github.com/AoiNyanko/NekoTunnel/tree/v0.1.1)，升级时与原生库一起核对。Cordis 只在应用私有目录建立套接字，授权与网络注册由 Flutter 进程内的 Rust 库处理。
+
+连接后，从「切换主机」或「远程主机」打开「远端 Harness 设置」和「接入申请」。设置沿用当前客户端的配置视图和版本校验。接入申请需要机主单独授权，连接重建后重新授权。应用回到前台时，如果隧道在线但会话订阅已结束，只重建订阅，收到快照后清除同步错误。
+
+Android 的独立发行包在编译前设置 `DSH_AOI_BUILD=1`，同时关闭 `DSH_RUN_BUILD`、`DSH_SIDE_BUILD`。应用 ID 为 `io.aoinyanko.dshapp`，不改变默认包名、Kotlin 命名空间或已有测试包。默认与夜幕图标从 `app/android/app/src/aoi/res` 覆盖，设置页使用系统绘制的自适应图标预览。
+
 独立版在「远程主机」添加设备，从「切换主机」或桌面侧栏底部切换。`app/lib/ui/remote/neko_connect.dart` 在登录并读到 `session/list` 后才切换，取消或失败时保留原对话。切回 NekoTunnel 主机时恢复本次运行中仍存在的上次会话。`chatDraftKey` 按主机与会话隔离草稿，包含新对话。NekoTunnel 网络详情展示已连接会话协商出的路径。未知或已断开的路径显示为尚未确认，界面不提供 WebRTC 测量。
 
 `app/lib/remote/neko/` 处理服务器配置和凭据。口令默认只用一次，勾选「记住固定口令」才写入安全存储。新设备留空请求机主同意，编辑已保存设备可显式清除原口令。动态验证码仅供一次登录。`neko_host_link.dart` 经 `neko_ffi.dart` 建立命名服务隧道，普通请求、附件和 WebSocket 经 `DshHttpCarrier` 复用该连接，每条回环连接先提交临时凭据。
+
+切网和应用回到前台时只检查当前 NekoTunnel 会话。断开后由用户点击重试或重新选择主机，避免自动提交新的接入申请。连接关闭后，迟到的订阅重试收到 `DshClosedException`，停止使用原通道。
 
 机主单独授权当前连接后，可在「远程主机 → 接入申请」查看、同意或拒绝请求。`neko_requests.dart` 只用现有句柄调用 `neko_bridge_requests`，断线后需重新授权。回归见 `app/test/remote/neko_switch_test.dart`，隔离联调见 `app/test/remote/neko_live.dart`，离线检查见 `app/tool/neko_transport_check.dart`。
 

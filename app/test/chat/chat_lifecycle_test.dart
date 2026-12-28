@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/state/connection_state.dart';
+import 'package:dsh_app/state/notify_state.dart' show appForegroundProvider;
 import 'package:dsh_app/state/sessions_state.dart';
 import 'package:dsh_app/ui/share/share_entry.dart';
 import 'package:dsh_app/ui/share/share_card.dart';
@@ -17,6 +18,9 @@ import 'support/harness.dart';
 class _Mux extends DshMux {
   _Mux(super.carrier);
   final connection = StreamController<DshConnectionState>.broadcast();
+  DshConnectionState? liveState;
+  @override
+  DshConnectionState get state => liveState ?? super.state;
 
   @override
   Stream<DshConnectionState> get states => connection.stream;
@@ -215,6 +219,40 @@ void main() {
     expect(client.watches, hasLength(2));
     sub.close();
     container.dispose();
+  });
+
+  testWidgets('resume repairs an ended remote follow once without reconnecting the device', (tester) async {
+    final client = _Client();
+    client.mux.liveState = DshConnectionState.connected;
+    final container = ProviderContainer(
+      overrides: [
+        activeConnectionProvider.overrideWithValue(
+          AsyncData(HostConnection(client: client, label: 'Remote', isLocal: false)),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(chatProvider('a'), (_, _) {});
+    client.watches.single.add(_snapshot('before'));
+    await tester.pump(const Duration(milliseconds: 40));
+    final screen = container.read(appForegroundProvider.notifier);
+    screen.set(false);
+    await client.watches.single.close();
+    await tester.pump();
+    expect(sub.read().streamLost, isTrue);
+    screen.set(true);
+    await tester.pump();
+    expect(client.watches, hasLength(2));
+    expect(sub.read().streamLost, isTrue);
+    client.watches.last.add(_snapshot('after'));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(sub.read().streamLost, isFalse);
+    expect(sub.read().items.whereType<UserChatItem>().single.text, 'after');
+    screen.set(false);
+    screen.set(true);
+    await tester.pump();
+    expect(client.watches, hasLength(2));
+    expect(client.requestId, isNull);
   });
 
   testWidgets('not-found returns to a new chat without a word', (tester) async {

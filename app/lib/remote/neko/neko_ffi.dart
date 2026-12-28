@@ -124,6 +124,23 @@ String _takeJson(_NekoBindings b, Pointer<Utf8> ptr) {
 /// Static wrapper around `nekotunnel`'s C-ABI. Blocking network handshakes run
 /// inside a background [Isolate] so Flutter UI frames stay smooth.
 class NekoFfi {
+  /// Trusted local owner commands, separate from the connected-device protocol.
+  static Future<Map<String, dynamic>> host(Map<String, Object?> command) {
+    final input = jsonEncode(command);
+    return Isolate.run(() {
+      final bindings = _NekoBindings.instance;
+      final call = bindings._lib.lookupFunction<_ConnectNative, _ConnectDart>('neko_host_command');
+      final p = input.toNativeUtf8();
+      try {
+        final reply = jsonDecode(_takeJson(bindings, call(p))) as Map<String, dynamic>;
+        if (reply['ok'] != true) throw NekoFfiException(reply['error'] as String? ?? '共享不可用');
+        return reply;
+      } finally {
+        calloc.free(p);
+      }
+    });
+  }
+
   static bool get isAvailable {
     try {
       _NekoBindings.instance;

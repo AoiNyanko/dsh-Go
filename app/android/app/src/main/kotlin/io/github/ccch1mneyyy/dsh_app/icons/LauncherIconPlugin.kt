@@ -7,6 +7,8 @@ import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -15,6 +17,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import io.github.ccch1mneyyy.dsh_app.R
+import java.io.ByteArrayOutputStream
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -83,11 +87,33 @@ class LauncherIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         lifecycleReady = false
     }
 
+    // Render the packaged variant with the device's actual adaptive icon mask.
+    private fun preview(resource: Int): ByteArray? = runCatching {
+        val icon = requireNotNull(context.getDrawable(resource))
+        val bitmap = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+        try {
+            icon.setBounds(0, 0, bitmap.width, bitmap.height)
+            icon.draw(Canvas(bitmap))
+            val bytes = ByteArrayOutputStream()
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+            bytes.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+    }.getOrNull()
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "state" -> ShortcutsPlugin.worker.execute {
                 val state = try {
-                    mapOf("current" to current(context), "mask" to maskOutline())
+                    buildMap<String, Any?> {
+                        put("current", current(context))
+                        put("mask", maskOutline())
+                        if (context.packageName == "io.aoinyanko.dshapp") {
+                            put(LauncherIcons.MIST, preview(R.mipmap.ic_launcher))
+                            put(LauncherIcons.NIGHT, preview(R.mipmap.ic_launcher_night))
+                        }
+                    }
                 } catch (_: Exception) {
                     null
                 }

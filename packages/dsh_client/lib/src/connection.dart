@@ -527,6 +527,7 @@ class DshConnection {
     DshHttpAbort? abort,
   }) async {
     if (maxBytes < 1) throw ArgumentError.value(maxBytes, 'maxBytes');
+    _ensureOpen();
     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
     final http = (_httpClientFactory?.call() ?? HttpClient())
       ..connectionTimeout = connectTimeout
@@ -588,6 +589,7 @@ class DshConnection {
   /// A missing/expired cookie fails the upgrade with HTTP 401 and a fence
   /// failure with 403; both surface as [DshHttpException].
   Future<WebSocket> connectWebSocket(String path, {Duration? timeout}) async {
+    _ensureOpen();
     final headers = <String, Object>{if (cookie != null) 'Cookie': cookie!.header, 'Host': ?hostHeader};
     final uri = webSocketUri(path);
     var abandoned = false;
@@ -626,6 +628,12 @@ class DshConnection {
     }
   }
 
+  // A queued channel retry can outlive its host. Report a terminal DSH error
+  // before touching the old client or allocating a separate media client.
+  void _ensureOpen() {
+    if (_closed) throw const DshClosedException('connection closed');
+  }
+
   void close({bool force = false}) {
     _closed = true;
     _backgroundReads?.close();
@@ -652,6 +660,7 @@ class DshConnection {
     Duration? timeout,
     DshHttpAbort? abort,
   }) async {
+    _ensureOpen();
     if (abort?.isAborted == true) throw const DshClosedException('HTTP request cancelled');
     HttpClientRequest? request;
     StreamIterator<List<int>>? responseBody;

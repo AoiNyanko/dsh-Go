@@ -25,6 +25,7 @@ import '../theme/theme.dart';
 import 'agent_backend_section.dart';
 import 'host_key_dialog.dart';
 import 'host_status.dart';
+import 'neko_requests.dart';
 
 /// Drawer-header chip: `● 本机 · 运行中 ⌄` / `● 电脑 · 已连接 ⌄`. Opens the
 /// host sheet.
@@ -198,6 +199,7 @@ class HostSheet extends ConsumerWidget {
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
+                  if (active.kind == HostKind.neko) NekoHostActions(active, fromSwitcher: true),
                   // The hive is a tap from the drawer: all the agents of all Hosts, and their rooms.
                   if (!isDesktop) const HiveEntryTile(),
                   if (companion)

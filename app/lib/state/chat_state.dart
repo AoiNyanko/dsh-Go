@@ -726,7 +726,18 @@ class ChatController extends Notifier<ChatState> {
       }
 
       _onScreen(liveNeeded(), building: true);
-      ref.listen(appForegroundProvider, (_, _) => _onScreen(liveNeeded()));
+      ref.listen(appForegroundProvider, (wasVisible, visible) {
+        _onScreen(liveNeeded());
+        // A remote follow can end while the mux stays connected. In that
+        // case no new connection event will arrive to restart this watch.
+        if (wasVisible == false &&
+            visible &&
+            _watchEnded &&
+            client.mux.state == DshConnectionState.connected &&
+            identical(client, _client)) {
+          _relisten();
+        }
+      });
       ref.listen(callChatProvider, (_, _) => _onScreen(liveNeeded()));
     }
     // Token speed and compaction for the activity pill (see run_pulse.dart).

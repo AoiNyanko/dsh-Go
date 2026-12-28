@@ -167,7 +167,8 @@ class DshProcess(
                 if (withAuth != null) authPending = false
                 val withSpeech = if (speechPending) SpeechGuest.launchArg(withAuth ?: withSearch ?: withPhone ?: selected ?: arg) else null
                 if (withSpeech != null) speechPending = false
-                argv += expand(withSpeech ?: withAuth ?: withSearch ?: withPhone ?: selected ?: arg)
+                val launch = withSpeech ?: withAuth ?: withSearch ?: withPhone ?: selected ?: arg
+                argv += expand(if (safe) launch else NekoGuest.attach(context, rootfs, launch))
             }
         }
         check(!safe || profileSelected) { "safe mode: this runtime's launch command has no `dsh web` to replace" }

@@ -126,6 +126,21 @@ class _Exchange {
 }
 
 void main() {
+  test('a late WebSocket retry after close reports a non-retryable DSH error', () async {
+    final connection = DshConnection(Uri.parse('http://127.0.0.1'));
+    connection.close(force: true);
+    await expectLater(connection.connectWebSocket('/api/remote.mux'), throwsA(isA<DshClosedException>()));
+  });
+
+  test('closing a connection retires its HTTP routes even with a borrowed client', () async {
+    final transport = _DelayedClient();
+    final connection = DshConnection(Uri.parse('http://127.0.0.1'), httpClient: transport);
+    connection.close();
+    await expectLater(connection.get('/api/test'), throwsA(isA<DshClosedException>()));
+    await expectLater(connection.getBounded('/media', maxBytes: 8), throwsA(isA<DshClosedException>()));
+    expect(transport.opened.isCompleted, isFalse);
+  });
+
   for (final timeout in [false, true]) {
     test('${timeout ? 'timeout' : 'explicit abort'} before openUrl returns cannot send late headers or body', () async {
       final transport = _DelayedClient();

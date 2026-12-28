@@ -8,7 +8,47 @@ import '../../remote/neko/neko_host_link.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
 import '../common/app_dialog.dart';
+import '../engine_settings/engine_settings_hub.dart';
 import '../settings/settings_widgets.dart';
+import '../theme/app_icons.dart';
+
+class NekoHostActions extends ConsumerWidget {
+  const NekoHostActions(this.host, {super.key, this.fromSwitcher = false});
+
+  final HostRef host;
+  final bool fromSwitcher;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (host.kind != HostKind.neko ||
+        ref.watch(activeHostProvider) != host ||
+        ref.watch(hostLinkStatusProvider(host)).value?.isConnected != true) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SettingsTile(
+          icon: AppIcons.configure,
+          title: '远端 Harness 设置',
+          subtitle: '修改 ${host.name ?? host.id} 的引擎与插件参数',
+          onTap: () {
+            final client = ref.read(hostLinkProvider(host))?.currentClient;
+            if (client == null ||
+                ref.read(activeHostProvider) != host ||
+                !identical(client, ref.read(activeConnectionProvider).value?.client)) {
+              return;
+            }
+            final navigator = Navigator.of(context);
+            if (fromSwitcher) navigator.pop();
+            unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const EngineSettingsHubPage())));
+          },
+        ),
+        NekoRequestsTile(host),
+      ],
+    );
+  }
+}
 
 class NekoRequestsTile extends ConsumerWidget {
   const NekoRequestsTile(this.host, {super.key});
@@ -18,7 +58,7 @@ class NekoRequestsTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     if (ref.watch(hostLinkStatusProvider(host)).value?.isConnected != true) return const SizedBox.shrink();
     return SettingsTile(
-      icon: Icons.how_to_reg_outlined,
+      icon: AppIcons.verified,
       title: '接入申请',
       subtitle: '仅本次连接获机主授权后可代批',
       onTap: () {
