@@ -60,8 +60,10 @@ final dshWebAccessProvider = Provider.autoDispose<DshWebAccess>((ref) {
   switch (host.kind) {
     case HostKind.local:
       return const LocalDshWeb();
-    case HostKind.computer:
     case HostKind.neko:
+      // The Harness connection provides RPC but no browser launch URL.
+      return NoDshWeb(appL10n.webHostUnavailable);
+    case HostKind.computer:
       return NoDshWeb(appL10n.webConnectHostFirst(ref.watch(hostNameProvider(host)) ?? appL10n.commonRemoteHost));
     case HostKind.relay:
       final os = ref.watch(operatingSystemProvider);

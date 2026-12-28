@@ -39,6 +39,11 @@ class _RelayActive extends ActiveHostController {
   HostRef build() => const HostRef.relay('host');
 }
 
+class _NekoActive extends ActiveHostController {
+  @override
+  HostRef build() => const HostRef.neko('studio');
+}
+
 /// 网页版 as every native entry opens it ([openDshWeb]): nothing watches the
 /// active host's DSH Web before the tap.
 class _Opener extends ConsumerWidget {
@@ -115,6 +120,18 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await _frames(tester);
   }
+
+  test('NekoTunnel does not suggest reconnecting to open an unsupported web view', () {
+    final container = ProviderContainer(
+      overrides: [
+        activeHostProvider.overrideWith(_NekoActive.new),
+        hostNameProvider.overrideWith((ref, host) => 'studio'),
+      ],
+    );
+    addTearDown(container.dispose);
+    final access = container.read(dshWebAccessProvider) as NoDshWeb;
+    expect(access.reason, appL10n.webHostUnavailable);
+  });
 
   testWidgets('网页版 follows the fresh session capability and its replacement', (tester) async {
     carrier.current = RemoteHostSession(rpc: rpc, capabilities: const []);
