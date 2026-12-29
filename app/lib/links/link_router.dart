@@ -240,8 +240,9 @@ class LinkRouter {
   bool get _settled => _graceOver || (_since?.elapsed ?? Duration.zero) >= grace;
 
   LinkHandler? _handlerFor(Uri uri) {
+    if (uri.scheme == 'nekotunnel' && uri.host != 'pair') return null;
     switch (uri.scheme.toLowerCase()) {
-      case appLinkScheme || 'https' || 'http':
+      case appLinkScheme || 'https' || 'http' || 'nekotunnel':
         for (final route in _routes) {
           if (route.matches(uri)) return route.handle;
         }
@@ -257,7 +258,7 @@ class LinkRouter {
   }
 
   static bool _canWait(Uri uri) => switch (uri.scheme.toLowerCase()) {
-    appLinkScheme || 'https' || 'http' || 'file' => true,
+    appLinkScheme || 'https' || 'http' || 'file' || 'nekotunnel' => true,
     _ => false,
   };
 

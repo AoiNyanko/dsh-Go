@@ -15,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../agents/header_agents.dart' show HeaderBack;
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
+import '../remote/neko_lending_bar.dart';
 import '../../diagnostics/app_error_log.dart';
 import '../../desktop/clipboard_attachments.dart';
 import '../../desktop/platform.dart';
@@ -2469,6 +2470,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                     ),
                   ),
                   // Safe mode / trial banner; draws nothing otherwise.
+                  if (host.kind == HostKind.neko && connected && sessionId != null && !readOnly)
+                    NekoLendingBar(host: host, session: sessionId, client: conn.client),
                   const PetPerch(
                     kind: PerchKind.banner,
                     child: SafeModeBanner(padding: EdgeInsets.only(bottom: 8)),

@@ -1,0 +1,17 @@
+{
+  "name": "@aoinyanko/dsh-nekotunnel",
+  "type": "module",
+  "private": true,
+  "main": "./guest.mjs",
+  "exports": {
+    ".": "./guest.mjs",
+    "./client": "./bridge/settings-client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-settings"]
+    }
+  }
+}

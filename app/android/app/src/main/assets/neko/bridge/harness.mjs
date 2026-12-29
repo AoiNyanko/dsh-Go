@@ -14,6 +14,10 @@ function forward({request:req, response:res, socket, head},target){
   // The browser may never request another login or open a raw API peer.
   if(target.cookie) {
     const u=new URL('http://localhost'+req.url)
+    if(!socket&&['/api/nekotunnel/settings','/api/nekotunnel/tools'].includes(u.pathname)){
+      res.writeHead(403,{'Cache-Control':'no-store'}).end()
+      return
+    }
     if(u.searchParams.has('token')||u.pathname==='/api/connect')return fail()
     if(target.staticPage&&!socket&&target.staticPage(req,res,u,fail))return
   }
@@ -39,6 +43,11 @@ function forward({request:req, response:res, socket, head},target){
     const h={...r.headers}
     delete h['set-cookie']
     delete h.connection
+    if(target.parent && h['content-type']?.includes('text/html')){
+      // Add a restriction, never remove a policy supplied by the Host.
+      h['content-security-policy']=[...(h['content-security-policy']?[h['content-security-policy']]:[]),
+        'frame-ancestors '+target.parent]
+    }
     if(h.location?.startsWith('http://'+target.host+'/'))h.location=h.location.slice(('http://'+target.host).length)
     res.writeHead(r.statusCode,h)
     r.on('error',fail).pipe(res)
@@ -114,7 +123,7 @@ function desktopAssets(root,ctx,peer){
 
 // Use a separate ephemeral credential for each authenticated tunnel session.
 // It exists only on the Host loopback hop. Never forward a Desktop owner cookie.
-export function peerProvider(ctx,{webRoot}={}){
+export function peerProvider(ctx,{webRoot,onPeer}={}){
   const peers=new Map()
   const unregister=ctx.connection.authentication.register({
     authenticate({headers}){
@@ -123,16 +132,32 @@ export function peerProvider(ctx,{webRoot}={}){
     }
   })
   return {
-    async create(){
+    async create(session){
       const url=new URL(ctx.webServer.getOrigin())
       if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port)throw Error('expected a loopback Harness Host')
       if(webRoot)await realpath(webRoot)
       const peer=ctx.connection.createPeer({principal:{kind:'owner'}})
+      try {onPeer?.(peer,session)}
+      catch{await peer.dispose();throw Error('Device binding failed')}
       const cookie='neko-session='+randomBytes(32).toString('hex')
       peers.set(cookie,peer)
       const agent=new http.Agent({keepAlive:true,maxSockets:64})
       const target={host:url.host,port:url.port,cookie,agent,staticPage:webRoot?desktopAssets(webRoot,ctx,peer):undefined}
-      const service=handlers(x=>forward(x,target))
+      const service=handlers(x=>{
+        if(!x.socket&&x.request.url==='/__neko/workspaces'&&x.request.method==='GET'){
+          const registry=ctx.get?.('workspaceRegistry')
+          let projects=[],archived=[]
+          try{
+            projects=(registry?.list()??[]).map(w=>({id:w.id,name:w.title,
+              path:w.path??w.defaultEnvironment?.resources?.[0]?.path,sessionIds:w.sessionIds}))
+            archived=registry?.archivedSessionIds??[]
+          }catch{}
+          x.response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
+            .end(JSON.stringify({projects,archived}))
+          return
+        }
+        forward(x,target)
+      })
       return {service,async close(){
         peers.delete(cookie)
         agent.destroy()
@@ -155,7 +180,7 @@ export async function registerHarness({ipc,launchUrl,provider}){
     let entry=clients.get(sessionId)
     if(!entry){
       if(clients.size>=64)throw Error('too many Harness sessions')
-      entry={key:publicKey,ready:provider?provider.create():owner(launchUrl),count:0}
+      entry={key:publicKey,ready:provider?provider.create({sessionId,publicKey}):owner(launchUrl),count:0}
       clients.set(sessionId,entry)
     }
     if(entry.key!==publicKey)throw Error('session mismatch')
@@ -181,7 +206,7 @@ export async function registerHarness({ipc,launchUrl,provider}){
   }}
 }
 
-export async function harnessClient({session,service='harness',onUpgrade}){
+export async function harnessClient({session,service='harness',onUpgrade,browser}){
   // A Windows pipe cannot propagate the remote HTTP FIN as a half-close.
   // Retire free sockets before the Host HTTP server's 5s idle timeout. An
   // active request or upgraded WebSocket must never be replayed on a new pipe.
@@ -190,24 +215,93 @@ export async function harnessClient({session,service='harness',onUpgrade}){
   const secret=randomBytes(32).toString('hex')
   const name='dsh-auth-neko-'+randomBytes(10).toString('hex')
   let authority
+  const tickets=new Map(),targets=new Map()
   const server=handlers(x=>{
     const h=x.request.headers
+    // A separate host-only cookie for each remote workspace. Never put an
+    // owner credential, launch ticket, or tunnel password in a URL.
+    if(browser && !x.socket && x.request.url==='/__neko/open' && h.host===authority &&
+       x.request.method==='POST' && h.origin===browser &&
+       h['content-type']==='application/x-www-form-urlencoded' && h['content-length']==='71'){
+      let body=''
+      x.request.on('data',b=>{body+=b})
+      x.request.on('end',()=>{
+        const value=body.slice(7),ticket=tickets.get(value)
+        if(closed || !ticket || Date.now()>ticket.until || body!=='ticket='+value) return x.response.writeHead(403).end()
+        tickets.delete(value)
+        const suffix=ticket.embedded?'-frame':''
+        targets.set(suffix,ticket.target)
+        const flags=ticket.embedded?'SameSite=None; Secure; Partitioned':'SameSite=Lax'
+        x.response.writeHead(303,{'Set-Cookie':name+suffix+'='+secret+'; Path=/; HttpOnly; '+flags,
+          Location:'/','Referrer-Policy':'no-referrer','Cache-Control':'no-store'}).end()
+      })
+      return
+    }
+    const cookies=h.cookie?.split(/;\s*/)??[]
+    const frame=cookies.includes(name+'-frame='+secret)
     if(h.host!==authority || (h.origin && h.origin!=='http://'+authority) ||
-       !h.cookie?.split(/;\s*/).includes(name+'='+secret)){
+       (!frame&&!cookies.includes(name+'='+secret))){
       if(x.socket)x.socket.destroy()
       else x.response.writeHead(403).end()
       return
     }
-    forward(x,{agent,host:'127.0.0.1',port:80,onUpgrade})
+    if(!x.socket&&x.request.url==='/__neko/target'){
+      const target=targets.get(frame?'-frame':'')
+      if(!target)return x.response.writeHead(204).end()
+      return x.response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'})
+        .end(JSON.stringify(target))
+    }
+    // Lending calls originate in the controller process, never the embedded page.
+    if(/^\/(?:__neko\/|api\/nekotunnel\/lend)/.test(x.request.url)){
+      if(x.socket)return x.socket.destroy()
+      return x.response.writeHead(403).end()
+    }
+    forward(x,{agent,host:'127.0.0.1',port:80,onUpgrade,parent:browser})
   })
   const downstream=new Set()
   server.on('connection',s=>{downstream.add(s);s.once('close',()=>downstream.delete(s))})
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
-  authority='127.0.0.1:'+server.address().port
+  authority=(browser?'nt-'+randomBytes(12).toString('hex')+'.localhost':'127.0.0.1')+':'+server.address().port
   const origin='http://'+authority
   let closed=false
   const close=()=>{if(closed)return;closed=true;for(const s of downstream)s.destroy();server.close();agent.destroy()}
   session.done?.then(close)
-  return {origin,name,secret,close}
+  function launch({sessionId,workspaceId,embedded=false}={}){
+    if(!browser||closed)throw Error('Workspace unavailable')
+    for(const [id,t] of tickets)if(Date.now()>t.until)tickets.delete(id)
+    if(tickets.size>=16)throw Error('Too many pending launches')
+    const value=randomBytes(32).toString('hex')
+    tickets.set(value,{until:Date.now()+30000,embedded,
+      target:{sessionId,workspaceId,embedded,parentOrigin:browser}})
+    return {url:origin+'/__neko/open',ticket:value,origin}
+  }
+  // Keep raw requests on the same authenticated tunnel, without handing Host
+  // cookies to the browser or resolving a local proxy hostname from Node.
+  function request(path,body,signal){
+    if(closed||!['/api/nekotunnel/lend','/api/session/list','/__neko/workspaces'].includes(path))
+      return Promise.reject(Error('Unsupported workspace request'))
+    return new Promise((resolve,reject)=>{
+      const payload=body===undefined?undefined:Buffer.from(JSON.stringify(body))
+      const req=http.request({agent,host:'127.0.0.1',port:80,path,signal,
+        method:payload?'POST':'GET',headers:payload?{'content-type':'application/json','content-length':payload.length}:{}},res=>{
+        const chunks=[]
+        let size=0
+        res.on('error',reject)
+        res.on('data',part=>{
+          if((size+=part.length)>8*1024*1024)return res.destroy(Error('Workspace response too large'))
+          chunks.push(part)
+        })
+        res.on('end',()=>{
+          try{
+            if(res.statusCode!==200)throw Error('Workspace unavailable')
+            resolve(JSON.parse(Buffer.concat(chunks).toString()))
+          }catch(e){reject(e)}
+        })
+      })
+      req.on('error',reject)
+      req.end(payload)
+    })
+  }
+  return {origin,name,secret,close,launch,request}
 }

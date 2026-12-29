@@ -387,6 +387,13 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
       final link = NekoHostLink(
         config: config,
         beginLogin: () => notifier.beginLogin(config.id),
+        onVerified: (key) async {
+          if (!ref.mounted) return;
+          final next = ref.read(nekoHostsProvider).byId(host.id);
+          if (next != null && next.connectionKey == config.connectionKey && next.hostKey.isEmpty) {
+            await notifier.save(next.copyWith(hostKey: key));
+          }
+        },
         takeOtp: () => notifier.takeOtp(config),
         kicks: ref.read(networkKicksProvider),
       );

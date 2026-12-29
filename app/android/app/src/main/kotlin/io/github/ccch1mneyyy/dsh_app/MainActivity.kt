@@ -10,10 +10,12 @@ import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.provider.AlarmClock
 import android.view.Display
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -224,6 +226,32 @@ class MainActivity : FlutterActivity() {
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dsh/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "nekoDeviceStatus" -> {
+                    if (!BuildConfig.AOI_BUILD) {
+                        result.notImplemented()
+                    } else {
+                        val battery = getSystemService(BatteryManager::class.java)
+                        val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        result.success(mapOf(
+                            "android" to Build.VERSION.RELEASE,
+                            "batteryPercent" to level.takeIf { it in 0..100 },
+                            "charging" to battery.isCharging,
+                        ))
+                    }
+                }
+                "nekoOpenTimer" -> {
+                    val seconds = call.argument<Int>("seconds")
+                    // Only a locally confirmed foreground operation can open the Clock UI.
+                    if (!BuildConfig.AOI_BUILD || !inForeground || seconds == null || seconds !in 1..86400) {
+                        result.success(false)
+                    } else {
+                        result.success(runCatching {
+                            startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
+                                .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                                .putExtra(AlarmClock.EXTRA_SKIP_UI, false))
+                        }.isSuccess)
+                    }
+                }
                 "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
                 "companionAssistantStatus" -> result.success(mapOf(
                     "selected" to CompanionAssistant.selected(this),

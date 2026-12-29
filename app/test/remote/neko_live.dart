@@ -86,6 +86,10 @@ void main() {
       server: settings.host,
       relay: settings.relay,
       serverKey: settings.key,
+      routing: settings.routing,
+      protocol: settings.protocol,
+      ipFamily: settings.ipFamily,
+      wss: settings.wss,
       route: env['NEKO_LIVE_ROUTE'] ?? 'auto',
     );
     await tester.pumpWidget(

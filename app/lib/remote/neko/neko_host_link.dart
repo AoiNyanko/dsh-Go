@@ -8,13 +8,17 @@ import 'neko_ffi.dart';
 import 'neko_host_config.dart';
 
 class NekoHostLink implements HostLink {
-  NekoHostLink({required this.config, required this.beginLogin, this.takeOtp, Stream<void>? kicks}) {
+  NekoHostLink({required this.config, required this.beginLogin, this.takeOtp, this.onVerified, Stream<void>? kicks}) {
     _kickSub = kicks?.listen((_) => kick());
   }
 
   NekoHostConfig config;
   final Future<NekoLogin> Function() beginLogin;
   final String? Function()? takeOtp;
+  final Future<void> Function(String key)? onVerified;
+  NekoBridgeSession? _bridge;
+  NekoBridgeSession? get bridge => _bridge;
+  Future<void> previousLoan = Future.value();
 
   final _statusController = StreamController<HostLinkStatus>.broadcast();
   final _clientController = StreamController<DshClient>.broadcast();
@@ -55,8 +59,8 @@ class NekoHostLink implements HostLink {
 
   RelayPath? _mapPath(String path) => switch (path) {
     'lan' => RelayPath.lan,
-    'quic' || 'quic6' || 'tcp-punch' => RelayPath.p2p,
-    'hbbr' => RelayPath.relay,
+    'quic' || 'quic6' || 'tcp-punch' || 'kcp' || 'kcp6' || 'webrtc' => RelayPath.p2p,
+    'hbbr' || 'ws' || 'wss' => RelayPath.relay,
     'direct' => RelayPath.direct,
     _ => null,
   };
@@ -98,9 +102,15 @@ class NekoHostLink implements HostLink {
         session = await NekoFfi.connectBridge(
           identityPath: idPath,
           connectId: _connectId,
+          cancelled: () => _closed || _cancelled,
           server: config.server,
           relay: config.relay,
           key: config.serverKey,
+          hostKey: config.hostKey,
+          ipFamily: config.ipFamily,
+          protocol: config.protocol,
+          routing: config.routing,
+          wss: config.wss,
           peer: config.peerId,
           password: pw,
           otp: otp,
@@ -118,6 +128,8 @@ class NekoHostLink implements HostLink {
         throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       }
       _handle = session.handle;
+      _bridge = session;
+      if (config.hostKey.isEmpty && session.hostKey.isNotEmpty) await onVerified?.call(session.hostKey);
       await login.accepted();
       if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       _emit(
@@ -125,7 +137,7 @@ class NekoHostLink implements HostLink {
           HostLinkPhase.connecting,
           step: HostLinkStep.tunnel,
           completed: const {HostLinkStep.connect},
-          detail: '已建立 ${session.path} 隧道，正在连接 Harness…',
+          detail: '已建立 ${session.pathLabel} 隧道，正在连接 Harness…',
         ),
       );
       final connection = DshConnection(session.base, httpClientFactory: session.makeClient);
@@ -168,7 +180,7 @@ class NekoHostLink implements HostLink {
           HostLinkPhase.connected,
           completed: const {HostLinkStep.connect, HostLinkStep.tunnel},
           path: _mapPath(session.path),
-          detail: 'NekoTunnel (${session.path})',
+          detail: 'NekoTunnel (${session.pathLabel})',
         ),
       );
       _clientController.add(client);
@@ -181,10 +193,17 @@ class NekoHostLink implements HostLink {
       if (_cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final msg = e.toString();
       final refused = msg.contains('login refused') || msg.contains('password') || msg.contains('denied');
-      final kind = refused || manual ? HostLinkErrorKind.authFailed : HostLinkErrorKind.tunnelFailed;
+      final code = e is NekoFfiException ? e.code : null;
+      final kind = refused || manual || code == 'host_key_mismatch'
+          ? HostLinkErrorKind.authFailed
+          : HostLinkErrorKind.tunnelFailed;
       final err = HostLinkError(
         kind,
-        refused
+        code == 'host_key_mismatch'
+            ? '被控端公钥与保存的设备不一致。请向机主核对并重新配对'
+            : code == 'upgrade_required'
+            ? '当前原生库不支持设备公钥校验或所选传输，请更新 DSH-Go'
+            : refused
             ? (manual ? '机主未同意连接或申请已过期' : '认证失败，请检查口令或验证码')
             : msg.contains('timeout')
             ? '连接超时，请重新尝试'
@@ -226,6 +245,7 @@ class NekoHostLink implements HostLink {
     _client = null;
     final oldHandle = _handle;
     _handle = 0;
+    _bridge = null;
     unawaited(_releaseBridge(oldClient, oldHandle));
   }
 

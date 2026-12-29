@@ -13,7 +13,10 @@ internal object NekoGuest {
         if (!BuildConfig.AOI_BUILD || !arg.contains(WEB) || arg.contains("--profile")) return arg
         return try {
             val dir = File(root, DIR.drop(1))
-            for (file in listOf("guest.mjs", "sdk.mjs", "bridge/harness.mjs")) {
+            for (file in listOf(
+                "package.json", "guest.mjs", "sdk.mjs", "bridge/harness.mjs",
+                "bridge/lending.mjs", "bridge/network.mjs", "bridge/settings-client.js"
+            )) {
                 val dest = File(dir, file)
                 dest.parentFile?.mkdirs()
                 context.assets.open("neko/$file").use { input -> dest.outputStream().use { input.copyTo(it) } }

@@ -16,6 +16,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../l10n/l10n.dart';
+import '../../remote/neko/neko_host_config.dart';
+import '../../remote/neko/neko_host_form.dart';
+import '../../remote/neko/neko_invite.dart';
+import '../../remote/neko/neko_server.dart';
 import '../../remote/relay/relay_backend.dart';
 import '../../state/account_state.dart';
 import '../../state/android_features.dart' show operatingSystemProvider;
@@ -83,8 +87,35 @@ class _RemotePairingPageState extends ConsumerState<RemotePairingPage> {
     );
     if (widget.link case final link?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(ref.read(remotePairingProvider.notifier).scannedComputer(link));
+        if (mounted) unawaited(_scan(link));
       });
+    }
+  }
+
+  Future<void> _scan(String text) async {
+    if (_finishing || ModalRoute.of(context)?.isCurrent != true) return;
+    final invite = NekoInvite.matches(text);
+    if (!invite && !(widget.unified && text.trimLeft().startsWith('config='))) {
+      final notifier = ref.read(remotePairingProvider.notifier);
+      return widget.computers ? notifier.scannedComputer(text) : notifier.scanned(text);
+    }
+    _finishing = true;
+    try {
+      final invitation = invite ? NekoInvite.decode(text) : null;
+      final server = invite ? null : NekoServer.decode(text);
+      final navigator = Navigator.of(context);
+      final saved = await navigator.push<NekoHostConfig>(MaterialPageRoute(
+        builder: (_) => NekoHostFormPage(invite: invitation, initialServer: server, connectOnSave: true),
+      ));
+      if (saved == null || !mounted) return;
+      final connected = await activateHost(context, ref, HostRef.neko(saved.id, name: saved.name));
+      if (connected && mounted && ModalRoute.of(context)?.isCurrent == true) navigator.pop();
+    } on FormatException {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('无法识别 NekoTunnel 配对信息')));
+      }
+    } finally {
+      _finishing = false;
     }
   }
 
@@ -166,7 +197,6 @@ class _RemotePairingPageState extends ConsumerState<RemotePairingPage> {
     ref.listen(remotePairingProvider.select((s) => s.computer), (_, computer) {
       if (computer != null) unawaited(_finishComputer(computer));
     });
-    final notifier = ref.read(remotePairingProvider.notifier);
     // A shown code stays even if the account state flickers. A computer's code needs no account.
     // In unified scan mode the camera opens immediately; DeepSeek sign-in is only required once
     // a DSH Remote code (flow.link == null) is resolved and ready to claim.
@@ -177,7 +207,7 @@ class _RemotePairingPageState extends ConsumerState<RemotePairingPage> {
     final Widget body = gated
         ? const _DeepSeekGate()
         : switch (flow.step) {
-            PairingStep.scanning => _ScanStep(onCode: widget.computers ? notifier.scannedComputer : notifier.scanned),
+            PairingStep.scanning => _ScanStep(onCode: _scan),
             PairingStep.resolving => _Busy(label: l10n.remotePairReading),
             PairingStep.confirming => _ConfirmStep(offer: flow.offer!, link: flow.link),
             PairingStep.claiming => _Busy(label: l10n.remotePairClaiming),

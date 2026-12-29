@@ -1,17 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../../remote/neko/neko_ffi.dart';
 import '../../remote/neko/neko_host_config.dart';
+import '../../remote/neko/neko_invite.dart';
 import '../../remote/neko/neko_server.dart';
+import '../../remote/neko/neko_server_fields.dart';
+import '../../remote/neko/neko_share_profile.dart';
 import '../../runtime/runtime_state.dart';
 import '../common/app_dialog.dart';
 import '../settings/settings_widgets.dart';
+import '../share/qr_code.dart';
 import '../theme/app_icons.dart';
+import 'neko_tools.dart';
 
 typedef _Reply = Map<String, dynamic>;
 
@@ -55,50 +61,49 @@ class _Sharing extends Notifier<_Reply> {
     }
   }
 
-  Future<void> start(String server) async {
+  Future<void> start(NekoServer server) async {
     if (_handle != null || state['busy'] == true || state['stopping'] == true) return;
     final epoch = ++_epoch;
     bool current() => ref.mounted && epoch == _epoch;
-    state = {'busy': true};
+    var stage = '检查本机插件';
+    void progress(String label) {
+      stage = label;
+      state = {'busy': true, 'stage': label};
+    }
+
+    progress(stage);
     try {
-      final files = (await getApplicationSupportDirectory()).path;
-      final socket = '$files/runtime/rootfs/opt/dsh-app/nt/share.sock';
-      if (await FileSystemEntity.type(socket) != FileSystemEntityType.unixDomainSock) {
-        throw const FormatException('请先启动本机引擎并确认已加载 NekoTunnel 插件');
+      final files = await NekoShareProfile.current();
+      if (await FileSystemEntity.type(files.socket) != FileSystemEntityType.unixDomainSock) {
+        if (current()) await stop('未找到共享插件，请在普通模式下启动本机引擎');
+        return;
       }
-      final config = '$files/nekotunnel-host.json';
-      final fresh = !await File(config).exists();
-      if (fresh && server.trim().isEmpty) throw const FormatException('首次共享请粘贴 RustDesk 服务器配置');
-      final args = {'config': config, 'endpoint': socket};
       if (!current()) return;
-      final profile = await NekoFfi.host({
-        'action': 'prepare',
-        ...args,
-        if (fresh) 'server_config': NekoServer.decode(server.trim()).encode(),
-      });
+      progress('准备本机身份和服务器配置');
+      final profile = await files.prepare(server);
       if (!current()) return;
-      final h = (await NekoFfi.host({'action': 'start', ...args}))['handle'] as int;
+      progress('启动本机共享服务');
+      final h = (await NekoFfi.host({'action': 'start', ...files.args}))['handle'] as int;
       if (!current()) {
         await _close(h);
         return;
       }
       _handle = h;
+      progress('向 hbbs 注册设备');
       for (var i = 0; i < 90 && current(); i++) {
         final ready = await NekoFfi.host({'action': 'ready', 'handle': h});
         if (!current()) return;
         if (ready['registered'] == true) {
-          state = {'live': true, 'id': profile['id'], 'server': profile['server']};
+          state = {'live': true, 'id': profile.peer, 'server': profile.server.host, 'profile': profile};
           _timer = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(refresh()));
           await refresh();
           return;
         }
         await Future<void>.delayed(const Duration(milliseconds: 500));
       }
-      if (current()) await stop('设备注册超时，请核对网络和服务器');
-    } on FormatException catch (e) {
-      if (current()) await stop(e.message);
-    } on Object {
-      if (current()) await stop('无法启动共享，请检查插件、引擎和服务器配置');
+      if (current()) await stop('本机已启动，但 hbbs 注册超时。请核对信令地址、网络和服务器状态');
+    } on Object catch (e) {
+      if (current()) await stop(shareProblem(stage, e));
     }
   }
 
@@ -112,9 +117,11 @@ class _Sharing extends Notifier<_Reply> {
         'handle': h,
         'request': {'cmd': 'status'},
       });
-      if (ref.mounted && h == _handle) state = {...reply, 'live': true, 'server': state['server']};
-    } on Object {
-      if (ref.mounted && h == _handle) await stop('共享连接已中断，请重新开启');
+      if (ref.mounted && h == _handle) {
+        state = {...reply, 'live': true, 'server': state['server'], 'profile': state['profile']};
+      }
+    } on Object catch (e) {
+      if (ref.mounted && h == _handle) await stop(shareProblem('读取本机共享状态', e));
     } finally {
       _reading = false;
     }
@@ -161,8 +168,13 @@ class _ShareDialog extends ConsumerStatefulWidget {
 }
 
 class _ShareState extends ConsumerState<_ShareDialog> {
-  final server = TextEditingController();
-  bool known = false;
+  final _editor = NekoServerEditor();
+  final _paste = TextEditingController();
+  bool _loading = true;
+  String _mode = 'manual';
+  String? _problem;
+  bool _showPassword = false;
+
   @override
   void initState() {
     super.initState();
@@ -170,14 +182,53 @@ class _ShareState extends ConsumerState<_ShareDialog> {
   }
 
   Future<void> _load() async {
-    final files = (await getApplicationSupportDirectory()).path;
-    if (await File('$files/nekotunnel-host.json').exists() && mounted) setState(() => known = true);
+    try {
+      final profile = await NekoShareProfile.current();
+      final server = await profile.load();
+      if (mounted && server != null) _editor.fill(server);
+    } on Object catch (e) {
+      if (mounted) _problem = shareProblem('读取现有共享配置', e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
   void dispose() {
-    server.dispose();
+    _editor.dispose();
+    _paste.dispose();
     super.dispose();
+  }
+
+  void _fill(NekoServer server) {
+    setState(() {
+      _editor.fill(server);
+      _mode = 'manual';
+      _problem = null;
+      _paste.clear();
+    });
+  }
+
+  void _parse() {
+    try {
+      final text = _paste.text;
+      _fill(NekoInvite.matches(text) ? NekoInvite.decode(text).server : NekoServer.decode(text));
+    } on FormatException {
+      setState(() => _problem = '请粘贴完整的服务器配置或配对链接');
+    }
+  }
+
+  void _start() {
+    try {
+      final server = _editor.read();
+      setState(() {
+        _problem = null;
+        _showPassword = false;
+      });
+      unawaited(ref.read(_sharing.notifier).start(server));
+    } on FormatException catch (e) {
+      setState(() => _problem = e.message);
+    }
   }
 
   @override
@@ -198,27 +249,72 @@ class _ShareState extends ConsumerState<_ShareDialog> {
             const Text('获准设备可操作整个本机 Harness，包括执行命令、修改文件与设置。关闭面板仍继续共享，停止引擎会结束共享。'),
             const SizedBox(height: 12),
             if (!running) const Text('请先启动本机引擎。'),
-            if (!live && !busy && !known) ...[
-              TextField(
-                controller: server,
-                decoration: const InputDecoration(labelText: 'RustDesk 服务器配置', hintText: '粘贴服务器导出串'),
+            if (!live && !busy && !_loading) ...[
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final choice in [('manual', '手动填写'), ('paste', '粘贴配置'), if (hosts.isNotEmpty) ('used', '已有服务器')])
+                    ChoiceChip(
+                      selected: _mode == choice.$1,
+                      label: Text(choice.$2),
+                      showCheckmark: false,
+                      onSelected: (_) => setState(() {
+                        _mode = choice.$1;
+                        _problem = null;
+                      }),
+                    ),
+                ],
               ),
-              for (final h in hosts)
-                TextButton(
-                  onPressed: () {
-                    server.text = NekoServer(host: h.server, relay: h.relay, key: h.serverKey, api: h.api).encode();
-                  },
-                  child: Text('使用 ${h.name} 的服务器'),
+              const SizedBox(height: 12),
+              if (_mode == 'manual') NekoServerFields(editor: _editor),
+              if (_mode == 'paste')
+                TextField(
+                  controller: _paste,
+                  maxLines: 3,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(labelText: 'RustDesk 服务器配置', hintText: '粘贴配置或配对链接'),
                 ),
+              if (_mode == 'used')
+                for (final h in hosts)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(h.name),
+                    subtitle: Text(h.server),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      try {
+                        _fill(h.serverConfig);
+                      } on FormatException {
+                        setState(() => _problem = '已保存的服务器配置有误，请先编辑该主机');
+                      }
+                    },
+                  ),
             ],
-            if (busy) const LinearProgressIndicator(),
-            if (s['error'] case final String error) Text(error),
+            if (busy || _loading) const LinearProgressIndicator(),
+            if (busy) Text('${s['stage']}…'),
+            if ((_problem ?? s['error']) case final String error)
+              Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             if (live) ...[
+              const NekoManagedTools(),
               SelectableText('共享 ID  ${s['id']}\n${s['server']}'),
+              if (s['profile'] case final NekoInvite profile)
+                TextButton.icon(
+                  icon: const Icon(Icons.qr_code),
+                  label: const Text('显示配对码和邀请链接'),
+                  onPressed: () => showNekoInvitation(context, profile),
+                ),
               if (s['temp_password'] case final String pass)
                 Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    SelectableText('临时密码  $pass'),
+                    SelectableText('临时密码  ${_showPassword ? pass : '••••••••'}'),
+                    IconButton(
+                      onPressed: () => setState(() => _showPassword = !_showPassword),
+                      icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
+                      tooltip: _showPassword ? '隐藏' : '显示',
+                    ),
                     TextButton(onPressed: () => model.decide('refresh_password'), child: const Text('换一换')),
                   ],
                 ),
@@ -261,12 +357,53 @@ class _ShareState extends ConsumerState<_ShareDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭面板')),
         if (live || busy)
           FilledButton(onPressed: () => model.stop(), child: Text(busy ? '取消' : '停止共享'))
-        else
+        else if (_mode == 'paste')
+          FilledButton(onPressed: _parse, child: const Text('解析并核对'))
+        else if (_mode == 'manual')
           FilledButton(
-            onPressed: running && s['stopping'] != true ? () => model.start(server.text) : null,
-            child: const Text('开始共享'),
+            onPressed: running && !_loading && s['stopping'] != true ? _start : null,
+            child: Text(s['error'] != null ? '重新共享' : '开始共享'),
           ),
       ],
     );
   }
+}
+
+Future<void> showNekoInvitation(BuildContext context, NekoInvite profile) {
+  final link = profile.encode();
+  final tooLong = link.length > NekoInvite.maxLength;
+  return showAppDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('配对本机 Harness'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (tooLong)
+              const Text('配对链接超出长度限制，请减少中继规则后重试。')
+            else if (link.length <= 2048 && QrCode.versionFor(utf8.encode(link).length, QrEcc.medium) != null)
+              FittedBox(child: QrCodeView(data: link, size: 288, quietZone: 4))
+            else
+              const Text('配置较长，请复制配对链接'),
+            const SizedBox(height: 12),
+            SelectableText('设备 ID  ${profile.peer}'),
+            const Text('包含地址、设备 ID、公钥及网络规则。扫码后仍需通过身份验证。'),
+            ExpansionTile(title: const Text('本机设备公钥'), children: [SelectableText(profile.hostKey)]),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('关闭')),
+        if (!tooLong)
+          FilledButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: link));
+              if (dialog.mounted) Navigator.pop(dialog);
+            },
+            child: const Text('复制邀请链接'),
+          ),
+      ],
+    ),
+  );
 }

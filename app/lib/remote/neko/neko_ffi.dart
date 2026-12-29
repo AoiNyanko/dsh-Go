@@ -5,6 +5,8 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
+import 'neko_server.dart';
+
 typedef _EnsureIdNative = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _EnsureIdDart = Pointer<Utf8> Function(Pointer<Utf8>);
 
@@ -30,11 +32,27 @@ class NekoIdentity {
 }
 
 class NekoBridgeSession {
-  const NekoBridgeSession({required this.handle, required this.port, required this.token, required this.path});
+  const NekoBridgeSession({
+    required this.handle,
+    required this.port,
+    required this.token,
+    required this.path,
+    this.hostKey = '',
+    this.ipFamily = '',
+    this.relayServer = '',
+  });
   final int handle;
   final int port;
   final List<int> token;
   final String path;
+  final String ipFamily;
+  final String relayServer;
+  String get pathLabel => switch (ipFamily) {
+    'ipv4' => '$path · IPv4',
+    'ipv6' => '$path · IPv6',
+    _ => path,
+  };
+  final String hostKey;
   Uri get base => Uri.parse('http://127.0.0.1:$port');
 
   // Authenticate each local socket before HTTP or WebSocket bytes. The
@@ -134,7 +152,9 @@ class NekoFfi {
       final p = input.toNativeUtf8();
       try {
         final reply = jsonDecode(_takeJson(bindings, call(p))) as Map<String, dynamic>;
-        if (reply['ok'] != true) throw NekoFfiException(reply['error'] as String? ?? '共享不可用');
+        if (reply['ok'] != true) {
+          throw NekoFfiException(reply['error'] as String? ?? '共享不可用', code: reply['code'] as String?);
+        }
         return reply;
       } finally {
         calloc.free(p);
@@ -179,7 +199,28 @@ class NekoFfi {
     String? otp,
     String route = 'auto',
     String service = 'harness',
-  }) {
+    String hostKey = '',
+    String ipFamily = 'auto',
+    String protocol = 'auto',
+    String wss = '',
+    NekoRelayPolicy routing = const NekoRelayPolicy.legacy(),
+    bool Function()? cancelled,
+  }) async {
+    // Legacy libraries silently ignore unknown JSON fields. Never send a
+    // password or OTP through one when pinning or a specific route is required.
+    if (hostKey.isNotEmpty || ipFamily != 'auto' || protocol != 'auto' || wss.isNotEmpty || routing.requiresRules) {
+      try {
+        final caps = await host({'action': 'capabilities'});
+        if (caps['pin'] != true ||
+            !(caps['protocols'] as List).contains(protocol) ||
+            (routing.requiresRules && caps['relay_rules'] != true)) {
+          throw const NekoFfiException('unsupported');
+        }
+      } on Object {
+        throw const NekoFfiException('upgrade_required', code: 'upgrade_required');
+      }
+    }
+    if (cancelled?.call() == true) throw const NekoFfiException('已取消连接', code: 'cancelled');
     final payload = jsonEncode({
       'identity_path': identityPath,
       'connect_id': ?connectId,
@@ -187,6 +228,11 @@ class NekoFfi {
       'relay': relay,
       'key': key,
       'peer': peer,
+      if (hostKey.isNotEmpty) 'hostKey': hostKey,
+      'ip_family': ipFamily,
+      'protocol': protocol,
+      'wss': wss,
+      ...routing.toJson(),
       'password': password,
       if (otp != null && otp.isNotEmpty) 'otp': otp,
       'route': route,
@@ -205,6 +251,10 @@ class NekoFfi {
           );
         }
         final token = map['token'];
+        if (hostKey.isNotEmpty && map['hostKey'] != hostKey) {
+          b.bridgeClose((map['handle'] as num).toInt());
+          throw const NekoFfiException('host key changed', code: 'host_key_mismatch');
+        }
         if (token is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(token)) {
           b.bridgeClose((map['handle'] as num).toInt());
           throw const NekoFfiException('请更新配套 NekoTunnel 动态库');
@@ -214,6 +264,9 @@ class NekoFfi {
           handle: (map['handle'] as num).toInt(),
           port: (map['port'] as num).toInt(),
           path: (map['path'] as String?) ?? 'auto',
+          ipFamily: (map['ipFamily'] as String?) ?? '',
+          relayServer: (map['relay_server'] as String?) ?? '',
+          hostKey: (map['hostKey'] as String?) ?? '',
         );
       } finally {
         calloc.free(p);

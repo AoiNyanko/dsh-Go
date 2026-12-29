@@ -245,7 +245,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
           onUse: (h) => unawaited(_use(h)),
           onAdd: () async {
             final saved = await Navigator.of(context)
-                .push<NekoHostConfig>(MaterialPageRoute(builder: (_) => const NekoHostFormPage()));
+                .push<NekoHostConfig>(MaterialPageRoute(builder: (_) => const NekoHostFormPage(connectOnSave: true)));
             if (saved != null && mounted) {
               await _use(HostRef.neko(saved.id, name: saved.name));
             }

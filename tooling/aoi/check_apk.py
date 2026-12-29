@@ -2,8 +2,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -29,6 +31,11 @@ def check_file(apk, name, size, digest):
 
 
 def check_contents(apk, abi):
+    source = Path(__file__).resolve().parents[2] / "app/android/app/src/main/assets/neko"
+    for asset in ("package.json", "guest.mjs", "sdk.mjs", "bridge/harness.mjs",
+                  "bridge/lending.mjs", "bridge/network.mjs", "bridge/settings-client.js"):
+        require(apk.read(f"assets/neko/{asset}") == (source / asset).read_bytes(),
+                f"Stale or incomplete Android NekoTunnel guest: {asset}")
     libs = {p.split("/")[1] for p in apk.namelist() if p.startswith("lib/") and p.endswith(".so")}
     require(libs == {abi}, f"Expected only {abi}, found {sorted(libs)}")
     base = "assets/runtime/"
@@ -46,7 +53,10 @@ def check_contents(apk, abi):
         machine = 183 if abi == "arm64-v8a" else 62
         require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == machine,
                 "Wrong NekoTunnel native architecture")
-        symbols = subprocess.check_output(["nm", "-D", "--defined-only", str(lib)], text=True)
+        nm = "nm"
+        if os.name == "nt":
+            nm = str(Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-nm.exe")
+        symbols = subprocess.check_output([nm, "-D", "--defined-only", str(lib)], text=True)
         missing = EXPORTS - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
         require(not missing, f"Missing NekoTunnel exports: {sorted(missing)}")
 
@@ -57,7 +67,7 @@ def main():
     parser.add_argument("abi", choices=["arm64-v8a", "x86_64"])
     parser.add_argument("code", type=int)
     args = parser.parse_args()
-    badging = subprocess.check_output(["aapt", "dump", "badging", args.apk], text=True)
+    badging = subprocess.check_output(["aapt", "dump", "badging", args.apk], encoding="utf-8")
     app_id = "io.aoinyanko.dshapp.test"
     expected = f"package: name='{app_id}' versionCode='{args.code}' "
     require(badging.startswith(expected), "Wrong package or versionCode")
@@ -69,7 +79,7 @@ def main():
         check_contents(apk, args.abi)
     subprocess.run(["zipalign", "-c", "-P", "16", "4", args.apk], check=True)
     signature = subprocess.check_output([
-        "apksigner", "verify", "--verbose", "--print-certs",
+        shutil.which("apksigner") or "apksigner", "verify", "--verbose", "--print-certs",
         "--v4-signature-file", args.apk + ".idsig", args.apk,
     ], text=True)
     for scheme in (2, 3, 4):

@@ -23,6 +23,7 @@ import '../common/fade_in.dart';
 import '../common/list_page_row.dart';
 import '../common/status_chip.dart';
 import '../shell/page_frame.dart';
+import '../remote/neko_tools.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'connector_accounts.dart';
@@ -190,6 +191,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
       title: l10n.connectorsTitle,
       subtitle: Text(l10n.connectorsHint),
       children: [
+        if (ref.watch(activeConnectionProvider).value?.isLocal == true) const NekoManagedTools(),
         if (empty && (accounts.hasError || servers.hasError))
           EmptyView(
             icon: AppIcons.plugin,

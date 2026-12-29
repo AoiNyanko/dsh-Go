@@ -9,6 +9,8 @@ import {existsSync} from 'node:fs'
 import {once} from 'node:events'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
+import {serverConfig} from './bridge/network.mjs'
+export {serverConfig,invitation,parseInvite} from './bridge/network.mjs'
 
 const windows = process.platform === 'win32'
 const basename = windows ? 'nekotunnel.exe' : 'nekotunnel'
@@ -100,6 +102,20 @@ export async function connect(options) {
   }catch(e){await clean();throw e}
 }
 export function serve(options){return launch(options,['serve'])}
+
+// Explicit update of an existing CLI profile before connect()/serve(). The
+// runtime owns the identity and ACLs; never copy their private fields into JS.
+export async function configureServer({config,bin=runtimePath()},network){
+  if(!config)throw Error('missing profile path')
+  const value=serverConfig(network)
+  const child=spawn(bin,['--config',config,'import-server'],{windowsHide:true,stdio:['pipe','ignore','ignore']})
+  const done=once(child,'close')
+  child.stdin.on('error',()=>child.kill())
+  child.stdin.end(JSON.stringify(value))
+  const [code]=await done
+  if(code!==0)throw Error('Failed to update NekoTunnel server settings')
+  return value
+}
 
 // A delegated connection can never query the Host secret or change delegates.
 // The Host rechecks the session grant at the point of each decision.

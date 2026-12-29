@@ -126,6 +126,7 @@ android {
     defaultConfig {
         applicationId = appId
         buildConfigField("boolean", "AOI_BUILD", aoiBuild.toString())
+        manifestPlaceholders["nekoScheme"] = if (aoiBuild) "nekotunnel" else "dshgo"
         if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
         manifestPlaceholders["appLabel"] = when {
             aoiBuild -> "DSH Go"
@@ -226,8 +227,10 @@ android {
     buildTypes {
         debug {
             if (aoiBuild) {
-                applicationIdSuffix = ".test"
-                manifestPlaceholders["appLabel"] = "DSH Go Debug"
+                // A second isolated local peer for Android-to-Android VM tests.
+                val peer = providers.environmentVariable("DSH_AOI_LOCAL_PEER").orNull == "1"
+                applicationIdSuffix = if (peer) ".test.peer" else ".test"
+                manifestPlaceholders["appLabel"] = if (peer) "DSH Go Peer" else "DSH Go Debug"
             }
             // tooling/dev-run.sh installs debug over the release build on a phone, data
             // kept: Android only allows that with the same key.

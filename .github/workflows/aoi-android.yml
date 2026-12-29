@@ -95,9 +95,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: AoiNyanko/NekoTunnel
-          ref: 3474ff040f9db2fb8eebd2aa12ae1182fea63b07 # v0.1.4
+          ref: de4caac4b00ae84bb0e8ac15e5f58ed6d1c1a4ea # v0.2.0
           path: .deps/nekotunnel
           persist-credentials: false
+      - name: Require Android bridge assets from the pinned NekoTunnel source
+        run: node tooling/aoi/sync-neko-bridge.mjs .deps/nekotunnel --check
       - id: rustdesk
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -122,6 +124,8 @@ jobs:
           key: aoi-jni-${{ matrix.abi }}-${{ env.ANDROID_NDK_VERSION }}-${{ steps.tunnel.outputs.commit }}-${{ steps.rustdesk.outputs.commit }}-${{ steps.common.outputs.commit }}-${{ hashFiles('tooling/aoi/build-neko.sh') }}
       - if: steps.native.outputs.cache-hit != 'true'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION"
           bash tooling/aoi/build-neko.sh ${{ matrix.abi }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -218,6 +222,8 @@ jobs:
           cat > notes.md <<EOF
           **Android Debug only** · io.aoinyanko.dshapp.test · versionCode $CODE
 
+          - [NekoTunnel 0.2.0](https://github.com/AoiNyanko/NekoTunnel/tree/de4caac4b00ae84bb0e8ac15e5f58ed6d1c1a4ea) adds QR pairing, local Harness sharing, session-scoped tools and per-relay TCP, WS and WSS settings.
+          - Saved relay addresses stay pinned. Leave the relay blank to follow the ID server. Unlisted nodes keep the default transport.
           - ARM64 (arm64-v8a) and x64 (x86_64) are separate APKs. Choose one matching the device.
           - Each APK includes v2 and v3 signatures. Keep its matching .apk.idsig file alongside it for v4 incremental installation.
           - Public AOSP testkey. Anyone can sign with this key. Use isolated test data only and verify SHA256SUMS against this repository.

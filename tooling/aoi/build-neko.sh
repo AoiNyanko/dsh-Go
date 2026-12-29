@@ -22,6 +22,7 @@ export SODIUM_LIB_DIR="$PWD/target/android-deps/$target/api-$api/lib"
 ln -sf liblibsodium.a "$SODIUM_LIB_DIR/libsodium.a"
 
 name=${target//-/_}
+export "BINDGEN_EXTRA_CLANG_ARGS_$name=--sysroot=$bin/../sysroot -I$bin/../lib/clang/19/include -I$bin/../sysroot/usr/include/$target"
 export "CARGO_TARGET_${name^^}_LINKER=$bin/$target$api-clang"
 export "CC_$name=$bin/clang" "CFLAGS_$name=--target=$target$api"
 export "AR_$name=$bin/llvm-ar" "RANLIB_$name=$bin/llvm-ranlib"

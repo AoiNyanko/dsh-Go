@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../state/hosts_state.dart';
 import 'neko_ffi.dart';
+import 'neko_server.dart';
 
 class NekoHostConfig {
   const NekoHostConfig({
@@ -18,6 +19,12 @@ class NekoHostConfig {
     required this.relay,
     required this.serverKey,
     this.api = '',
+    this.hostKey = '',
+    this.wss = '',
+    this.ipFamily = 'auto',
+    this.protocol = 'auto',
+    this.routing = const NekoRelayPolicy.legacy(),
+    this.lend = const [],
     this.requireOtp = false,
     this.route = 'auto',
     this.service = 'harness',
@@ -30,11 +37,32 @@ class NekoHostConfig {
   final String relay;
   final String serverKey;
   final String api;
+  final String hostKey;
+  final String wss;
+  final String ipFamily;
+  final String protocol;
+  final NekoRelayPolicy routing;
+  // Local references only. The provider owns credentials and enforces each invocation.
+  final List<String> lend;
   final bool requireOtp;
   final String route;
   final String service;
 
-  String get connectionKey => '$peerId|$server|$relay|$serverKey|$route|$service|$requireOtp';
+  String get connectionKey {
+    final base = '$peerId|$server|$relay|$serverKey|$route|$service|$requireOtp|$wss|$ipFamily|$protocol';
+    return routing.requiresRules ? '$base|${jsonEncode(routing)}' : base;
+  }
+
+  NekoServer get serverConfig => NekoServer(
+    host: server,
+    relay: relay,
+    key: serverKey,
+    api: api,
+    wss: wss,
+    ipFamily: ipFamily,
+    protocol: protocol,
+    routing: routing,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -44,6 +72,12 @@ class NekoHostConfig {
     'relay': relay,
     'serverKey': serverKey,
     'api': api,
+    if (hostKey.isNotEmpty) 'hostKey': hostKey,
+    if (wss.isNotEmpty) 'wss': wss,
+    if (ipFamily != 'auto') 'ip_family': ipFamily,
+    if (protocol != 'auto') 'protocol': protocol,
+    ...routing.toJson(),
+    if (lend.isNotEmpty) 'lend': lend,
     'requireOtp': requireOtp,
     'route': route,
     'service': service,
@@ -61,7 +95,17 @@ class NekoHostConfig {
         peerId is! String ||
         server is! String ||
         relay is! String ||
-        serverKey is! String) {
+        serverKey is! String ||
+        (m['hostKey'] != null && (m['hostKey'] is! String || !NekoServer.validKey(m['hostKey'] as String))) ||
+        (m['ip_family'] != null && !NekoServer.families.contains(m['ip_family'])) ||
+        (m['protocol'] != null && !NekoServer.protocols.contains(m['protocol']))) {
+      return null;
+    }
+    final NekoRelayPolicy routing;
+    try {
+      routing = NekoRelayPolicy.fromJson(m);
+      if (routing.mode == 'fixed' && relay.isEmpty) return null;
+    } on FormatException {
       return null;
     }
     return NekoHostConfig(
@@ -73,6 +117,12 @@ class NekoHostConfig {
       serverKey: serverKey,
       requireOtp: m['requireOtp'] == true,
       api: (m['api'] as String?) ?? '',
+      hostKey: (m['hostKey'] as String?) ?? '',
+      wss: (m['wss'] as String?) ?? '',
+      ipFamily: (m['ip_family'] as String?) ?? 'auto',
+      protocol: (m['protocol'] as String?) ?? 'auto',
+      routing: routing,
+      lend: (m['lend'] as List?)?.whereType<String>().toList(growable: false) ?? const [],
       route: (m['route'] as String?) ?? 'auto',
       service: (m['service'] as String?) ?? 'harness',
     );
@@ -84,20 +134,36 @@ class NekoHostConfig {
     String? server,
     String? relay,
     String? serverKey,
+    String? hostKey,
+    List<String>? lend,
     String? route,
     String? service,
-  }) => NekoHostConfig(
-    id: id,
-    name: name ?? this.name,
-    peerId: peerId ?? this.peerId,
-    server: server ?? this.server,
-    relay: relay ?? this.relay,
-    serverKey: serverKey ?? this.serverKey,
-    api: api,
-    requireOtp: requireOtp,
-    route: route ?? this.route,
-    service: service ?? this.service,
-  );
+  }) {
+    final replaced =
+        (peerId != null && peerId != this.peerId) ||
+        (server != null && server != this.server) ||
+        (serverKey != null && serverKey != this.serverKey);
+    final newPin = hostKey ?? (replaced ? '' : this.hostKey);
+    final changedDevice = replaced || this.hostKey.isNotEmpty && newPin != this.hostKey;
+    return NekoHostConfig(
+      id: id,
+      name: name ?? this.name,
+      peerId: peerId ?? this.peerId,
+      server: server ?? this.server,
+      relay: relay ?? this.relay,
+      serverKey: serverKey ?? this.serverKey,
+      api: api,
+      hostKey: newPin,
+      wss: wss,
+      ipFamily: ipFamily,
+      protocol: protocol,
+      routing: routing,
+      lend: changedDevice ? const [] : lend ?? this.lend,
+      requireOtp: requireOtp,
+      route: route ?? this.route,
+      service: service ?? this.service,
+    );
+  }
 }
 
 class NekoHostsState {
