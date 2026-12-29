@@ -79,6 +79,8 @@ if [[ "${RUNTIME_USE_UPSTREAM:-0}" == 1 ]]; then
   NODE_MIRROR="https://nodejs.org/dist"
   PBS_MIRROR="$PBS_OFFICIAL"
   NPM_REGISTRY="https://registry.npmjs.org"
+  # This archive still hosts the pinned PRoot after it left the live pool.
+  TERMUX_ARCHIVE="https://mirrors.sau.edu.cn/termux/apt/termux-main"
   export npm_config_replace_registry_host=always
 fi
 
@@ -200,8 +202,7 @@ termux_deb() {  # $1 = package, $2 = version, $3 = termux arch; echoes path
     [[ -n "$rec" ]] || die "Termux index no longer has $pkg $ver for $arch (bump the pin in build-runtime.sh)"
     file="$(sed -n 's/^Filename: //p' <<<"$rec")"; pin="$(sed -n 's/^SHA256: //p' <<<"$rec")"
   fi
-  # Older pinned packages may have rotated out of the live repository.
-  fetch "$TERMUX_REPO/$file" "$dest" "$pin" "https://mirrors.ustc.edu.cn/termux/termux-main/$file"
+  fetch "$TERMUX_REPO/$file" "$dest" "$pin" "${TERMUX_ARCHIVE:+$TERMUX_ARCHIVE/$file}"
   printf '%s' "$dest"
 }
 

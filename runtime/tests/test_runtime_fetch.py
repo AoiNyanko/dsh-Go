@@ -360,6 +360,24 @@ os.replace(sys.argv[1], sys.argv[2])
                     self.assertEqual(Path(result.stdout).read_text(), self.payload)
                     self.assertEqual(self.calls()[before:], [primary, cas])
 
+    def test_hosted_proot_fallback_keeps_the_original_pin(self):
+        name = "proot_5.1.107.105_x86_64.deb"
+        path = f"pool/main/p/proot/{name}"
+        live = f"https://packages.termux.dev/apt/termux-main/{path}"
+        archive = f"https://mirrors.sau.edu.cn/termux/apt/termux-main/{path}"
+        self.routes = {live: [22, "404"], archive: [0, "unmatched data"]}
+        entry = ('PIN["$TEST_NAME"]="$EXPECTED"\n'
+                 'termux_deb proot "$PROOT_VERSION" x86_64')
+        env = dict(RUNTIME_USE_UPSTREAM="1", TEST_NAME=name, EXPECTED=self.sha)
+        result = self.run_shell(entry, env)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.cache / "termux" / name).exists())
+        self.assertEqual(self.calls(), [live, archive])
+        self.routes[archive] = [0, self.payload]
+        result = self.run_shell(entry, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout).read_text(), self.payload)
+
     def test_unknown_overrides_still_resolve_original_metadata(self):
         mirror = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release"
         name = "ubuntu-base-fixture-base-amd64.tar.gz"
