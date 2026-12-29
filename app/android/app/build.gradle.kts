@@ -125,6 +125,7 @@ android {
 
     defaultConfig {
         applicationId = appId
+        buildConfigField("boolean", "AOI_BUILD", aoiBuild.toString())
         if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
         manifestPlaceholders["appLabel"] = when {
             aoiBuild -> "DSH Go"
@@ -224,6 +225,10 @@ android {
 
     buildTypes {
         debug {
+            if (aoiBuild) {
+                applicationIdSuffix = ".test"
+                manifestPlaceholders["appLabel"] = "DSH Go Debug"
+            }
             // tooling/dev-run.sh installs debug over the release build on a phone, data
             // kept: Android only allows that with the same key.
             if (hasWholeReleaseKey) signingConfig = signingConfigs.getByName("release")
@@ -289,18 +294,14 @@ dependencies {
 }
 
 if (aoiBuild || variantSuffix.isNotEmpty()) {
-    val variantResources = tasks.register<VariantResources>("variantResources") {
-        sourceShortcuts.set(file("src/main/res/xml/shortcuts.xml"))
-        targetPackage.set(appId + variantSuffix)
-        generateRunIconBackground.set(runBuild)
-        outputDir.set(layout.buildDirectory.dir(when {
-            aoiBuild -> "generated/aoi-res"
-            runBuild -> "generated/run-res"
-            else -> "generated/side-res"
-        }))
-    }
-    // Generated resources sit above main's for every side/run variant.
+    // Shortcuts must target the final application ID, including build-type suffixes.
     androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        val variantResources = tasks.register<VariantResources>("${variant.name}VariantResources") {
+            sourceShortcuts.set(file("src/main/res/xml/shortcuts.xml"))
+            targetPackage.set(variant.applicationId)
+            generateRunIconBackground.set(runBuild)
+            outputDir.set(layout.buildDirectory.dir("generated/variant-res/${variant.name}"))
+        }
         variant.sources.res?.addGeneratedSourceDirectory(variantResources, VariantResources::outputDir)
     }
 }

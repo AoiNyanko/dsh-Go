@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.runtime
 
 import android.content.Context
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import java.io.File
 
 /** Local engine only. A network listener requires a separate action in the app. */
@@ -9,7 +10,7 @@ internal object NekoGuest {
     private const val WEB = "/usr/local/bin/dsh web "
 
     fun attach(context: Context, root: File, arg: String): String {
-        if (context.packageName != "io.aoinyanko.dshapp" || !arg.contains(WEB) || arg.contains("--profile")) return arg
+        if (!BuildConfig.AOI_BUILD || !arg.contains(WEB) || arg.contains("--profile")) return arg
         return try {
             val dir = File(root, DIR.drop(1))
             for (file in listOf("guest.mjs", "sdk.mjs", "bridge/harness.mjs")) {

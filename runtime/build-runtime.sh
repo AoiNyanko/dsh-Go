@@ -71,6 +71,17 @@ UBUNTU_DEB_FALLBACK="https://launchpad.net/ubuntu/+archive/primary/+files"
 PBS_OFFICIAL="https://github.com/astral-sh/python-build-standalone/releases/download"
 PBS_MIRROR="https://registry.npmmirror.com/-/binary/python-build-standalone"
 
+# Hosted runners outside China can use upstreams with the same locked hashes.
+if [[ "${RUNTIME_USE_UPSTREAM:-0}" == 1 ]]; then
+  UBUNTU_MIRROR="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
+  UBUNTU_ARCHIVE_AMD64="https://archive.ubuntu.com/ubuntu"
+  UBUNTU_ARCHIVE_ARM64="https://ports.ubuntu.com/ubuntu-ports"
+  NODE_MIRROR="https://nodejs.org/dist"
+  PBS_MIRROR="$PBS_OFFICIAL"
+  NPM_REGISTRY="https://registry.npmjs.org"
+  export npm_config_replace_registry_host=always
+fi
+
 # sha256 pins, cross-checked against cdimage.ubuntu.com / nodejs.org / the Termux Packages
 # index. Unpinned version overrides still resolve the upstream checksum metadata.
 declare -A PIN=(
@@ -189,7 +200,8 @@ termux_deb() {  # $1 = package, $2 = version, $3 = termux arch; echoes path
     [[ -n "$rec" ]] || die "Termux index no longer has $pkg $ver for $arch (bump the pin in build-runtime.sh)"
     file="$(sed -n 's/^Filename: //p' <<<"$rec")"; pin="$(sed -n 's/^SHA256: //p' <<<"$rec")"
   fi
-  fetch "$TERMUX_REPO/$file" "$dest" "$pin"
+  # Older pinned packages may have rotated out of the live repository.
+  fetch "$TERMUX_REPO/$file" "$dest" "$pin" "https://mirrors.ustc.edu.cn/termux/termux-main/$file"
   printf '%s' "$dest"
 }
 

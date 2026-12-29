@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.icons
 
 import android.app.Activity
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
 import android.app.ActivityManager
 import android.app.Application
 import android.app.KeyguardManager
@@ -109,7 +110,7 @@ class LauncherIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     buildMap<String, Any?> {
                         put("current", current(context))
                         put("mask", maskOutline())
-                        if (context.packageName == "io.aoinyanko.dshapp") {
+                        if (BuildConfig.AOI_BUILD) {
                             put(LauncherIcons.MIST, preview(R.mipmap.ic_launcher))
                             put(LauncherIcons.NIGHT, preview(R.mipmap.ic_launcher_night))
                         }

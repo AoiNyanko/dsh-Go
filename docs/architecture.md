@@ -8,7 +8,9 @@
 
 连接后，从「切换主机」或「远程主机」打开「远端 Harness 设置」和「接入申请」。设置沿用当前客户端的配置视图和版本校验。接入申请需要机主单独授权，连接重建后重新授权。应用回到前台时，如果隧道在线但会话订阅已结束，只重建订阅，收到快照后清除同步错误。
 
-Android 的独立发行包在编译前设置 `DSH_AOI_BUILD=1`，同时关闭 `DSH_RUN_BUILD`、`DSH_SIDE_BUILD`。应用 ID 为 `io.aoinyanko.dshapp`，不改变默认包名、Kotlin 命名空间或已有测试包。默认与夜幕图标从 `app/android/app/src/aoi/res` 覆盖，设置页使用系统绘制的自适应图标预览。
+Android 的独立发行包在编译前设置 `DSH_AOI_BUILD=1`，同时关闭 `DSH_RUN_BUILD`、`DSH_SIDE_BUILD`。独立版应用 ID 为 `io.aoinyanko.dshapp`，其 Debug 版为 `io.aoinyanko.dshapp.test`，保留上游包名、Kotlin 命名空间和已有测试包。默认与夜幕图标从 `app/android/app/src/aoi/res` 覆盖，设置页使用系统绘制的自适应图标预览。
+
+在 AoiNyanko/dsh-Go 的 `neko-tunnel` 分支推送 Android 相关改动后，`aoi-android.yml` 用同一构建号分别生成 x64 和 ARM64 Debug 产物。只有推送的最后一条提交消息以 `[android-debug]` 开头且两个 APK 都通过检查时，才在 GitHub 创建 Debug 预发布。普通安装选择对应架构的 APK，增量安装还需同名 `.apk.idsig`。CI 使用 AOSP 公开 testkey 签署 v2、v3 和 v4，任何人都可以使用该密钥。仅用隔离测试数据，从本仓库下载并核对 SHA256SUMS。正式包不走此流程。
 
 独立版在「远程主机」添加设备，从「切换主机」或桌面侧栏底部切换。`app/lib/ui/remote/neko_connect.dart` 在登录并读到 `session/list` 后才切换，取消或失败时保留原对话。切回 NekoTunnel 主机时恢复本次运行中仍存在的上次会话。`chatDraftKey` 按主机与会话隔离草稿，包含新对话。NekoTunnel 网络详情展示已连接会话协商出的路径。未知或已断开的路径显示为尚未确认，界面不提供 WebRTC 测量。
 
@@ -305,7 +307,7 @@ OpenAI 官方登录（`openai-siwc`）由 `app/assets/engine/auth/siwc/provider.
 | 分组 | 工作流 | 职责 |
 |---|---|---|
 | **通用 CI 与准入** | `ci.yml`、`pr-gate.yml`、`goldens.yml` | PR 按路径筛选 / `main` 全量验证（含文档卫生门禁，看 `CI OK`）、自动关闭外部 PR、手动渲染 golden |
-| **Android 运行时与发布** | `runtime.yml`、`tawcroot-compat.yml`、`release-apk.yml`、`phone-delay-benchmark.yml` | rootfs 运行时构建、tawcroot 兼容检查、手动发版 APK、手机操控延迟基准 |
+| **Android 运行时与发布** | `runtime.yml`、`tawcroot-compat.yml`、`release-apk.yml`、`aoi-android.yml`、`phone-delay-benchmark.yml` | rootfs 运行时构建、tawcroot 兼容检查、上游手动发版、独立版双架构 Debug 预发布、手机操控延迟基准 |
 | **iOS 验证** | `ios-compile.yml`、`ios-guest.yml`、`ios-ui-tour.yml` | 模拟器/未签名 IPA 与嵌入式引擎回归、iSH guest 策略与构建、iOS UI 巡检 |
 | **HarmonyOS 构建** | `ohos-compile.yml`、`ohos-hap.yml`、`ohos-release-dispatch.yml` | macOS 编译 Dart AOT 产物（监听 `main`/`ohos/**` 等）、公开未签名 HAP 组装、发版派发 |
 | **macOS 桌面端构建** | `desktop-macos.yml` | macos-26 上打两种芯片的 `.dmg`，安装 Apple 芯片那份并走查（主机启动、红绿灯、全屏、关窗与退出），截图存产物；推 `macos/**` 分支也会触发 |
