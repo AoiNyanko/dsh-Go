@@ -255,7 +255,7 @@ class _NekoHostFormPageState extends ConsumerState<NekoHostFormPage> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('记住固定口令'),
-                    subtitle: const Text('临时密码只用一次，请保持关闭'),
+                    subtitle: const Text('验证通过后才替换已保存的口令。临时密码请保持关闭'),
                     value: _remember,
                     onChanged: (value) => setState(() => _remember = value),
                   ),

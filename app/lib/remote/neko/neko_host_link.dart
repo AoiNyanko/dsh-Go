@@ -8,18 +8,19 @@ import 'neko_ffi.dart';
 import 'neko_host_config.dart';
 
 class NekoHostLink implements HostLink {
-  NekoHostLink({required this.config, required this.loadPassword, this.takeOtp, Stream<void>? kicks}) {
+  NekoHostLink({required this.config, required this.beginLogin, this.takeOtp, Stream<void>? kicks}) {
     _kickSub = kicks?.listen((_) => kick());
   }
 
   NekoHostConfig config;
-  final Future<String?> Function() loadPassword;
+  final Future<NekoLogin> Function() beginLogin;
   final String? Function()? takeOtp;
 
   final _statusController = StreamController<HostLinkStatus>.broadcast();
   final _clientController = StreamController<DshClient>.broadcast();
   StreamSubscription<void>? _kickSub;
   StreamSubscription<DshConnectionState>? _muxSub;
+  StreamSubscription<DeviceHubPresence>? _presence;
   Timer? _watchdog;
 
   HostLinkStatus _status = HostLinkStatus.idle;
@@ -75,14 +76,15 @@ class NekoHostLink implements HostLink {
     _emit(const HostLinkStatus(HostLinkPhase.connecting, step: HostLinkStep.connect, detail: 'NekoTunnel 正在连接…'));
     var manual = false;
     try {
-      final pw = (await loadPassword()) ?? '';
-      if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final otp = config.requireOtp ? takeOtp?.call() : null;
       if (config.requireOtp && otp == null) {
         const error = HostLinkError(HostLinkErrorKind.authFailed, '请从远程主机重新输入动态验证码');
         _emit(const HostLinkStatus(HostLinkPhase.failed, error: error));
         throw error;
       }
+      final login = await beginLogin();
+      final pw = login.password ?? '';
+      if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final idPath = await nekoIdentityPath();
       if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       manual = pw.isEmpty;
@@ -105,6 +107,9 @@ class NekoHostLink implements HostLink {
           route: config.route,
           service: config.service,
         );
+      } on NekoFfiException catch (error) {
+        if (!_closed && !_cancelled) await login.failed(error);
+        rethrow;
       } finally {
         _connectId = null;
       }
@@ -113,6 +118,8 @@ class NekoHostLink implements HostLink {
         throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       }
       _handle = session.handle;
+      await login.accepted();
+      if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       _emit(
         HostLinkStatus(
           HostLinkPhase.connecting,
@@ -135,7 +142,22 @@ class NekoHostLink implements HostLink {
         throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       }
       _client = client;
+      // The stock Host derives device status from this Gateway stream.
+      // Older Hosts may lack it. Presence must not fail the chat connection.
+      void startPresence() {
+        if (_client != client || _presence != null) return;
+        _presence = client.watchDevicePresence().listen(
+          (_) {},
+          onError: (Object _) {},
+          onDone: () {
+            if (_client == client) _presence = null;
+          },
+        );
+      }
+
+      startPresence();
       _muxSub = client.mux.states.listen((s) {
+        if (s == DshConnectionState.connected) startPresence();
         if (s == DshConnectionState.closed && !_closed) {
           _onDisconnected('Harness 事件流断开');
         }
@@ -196,6 +218,8 @@ class NekoHostLink implements HostLink {
   void _teardownSession() {
     _watchdog?.cancel();
     _watchdog = null;
+    unawaited(_presence?.cancel());
+    _presence = null;
     unawaited(_muxSub?.cancel());
     _muxSub = null;
     final oldClient = _client;

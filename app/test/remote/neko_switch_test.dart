@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dsh_app/remote/link_status.dart';
+import 'package:dsh_app/remote/neko/neko_ffi.dart';
 import 'package:dsh_app/remote/neko/neko_host_config.dart';
 import 'package:dsh_app/remote/neko/neko_host_link.dart';
 import 'package:dsh_app/remote/secret_store.dart';
@@ -167,12 +168,45 @@ void main() {
     final hosts = container.read(nekoHostsProvider.notifier);
     await hosts.save(_config, password: 'temporary');
     expect(store.values, isEmpty);
-    expect(await hosts.loadPassword('b'), 'temporary');
-    expect(await hosts.loadPassword('b'), isNull);
+    expect((await hosts.beginLogin('b')).password, 'temporary');
+    expect((await hosts.beginLogin('b')).password, isNull);
     await hosts.save(_config, password: 'fixed', remember: true);
-    expect(await hosts.loadPassword('b'), 'fixed');
+    expect((await hosts.beginLogin('b')).password, 'fixed');
+    await (await hosts.beginLogin('b')).accepted();
+    expect(store.values.values.single, 'fixed');
     await hosts.save(_config, password: '');
-    expect(await hosts.loadPassword('b'), isNull);
+    expect((await hosts.beginLogin('b')).password, isNull);
+    expect(store.values, isEmpty);
+  });
+
+  test('only an explicit rejection of the current saved credential forgets it', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = MemorySecretStore();
+    final container = ProviderContainer(overrides: [secretStoreProvider.overrideWithValue(store)]);
+    addTearDown(container.dispose);
+    final hosts = container.read(nekoHostsProvider.notifier);
+    const bad = NekoFfiException('rejected', code: 'password_rejected');
+    await hosts.save(_config, password: 'old', remember: true);
+    await (await hosts.beginLogin('b')).accepted();
+    for (final error in ['timeout', 'login refused', 'password rejected', 'denied']) {
+      await (await hosts.beginLogin('b')).failed(NekoFfiException(error));
+      expect(store.values.values.single, 'old');
+    }
+    for (final remember in [false, true]) {
+      await hosts.save(_config, password: 'typo', remember: remember);
+      await (await hosts.beginLogin('b')).failed(bad);
+      expect((await hosts.beginLogin('b')).password, 'old');
+    }
+    final stale = await hosts.beginLogin('b');
+    await hosts.save(_config, password: 'new', remember: true);
+    await (await hosts.beginLogin('b')).failed(const NekoFfiException('timeout'));
+    expect(store.values.values.single, 'old');
+    final retry = await hosts.beginLogin('b');
+    expect(retry.password, 'new');
+    await retry.accepted();
+    await stale.failed(bad);
+    expect(store.values.values.single, 'new');
+    await (await hosts.beginLogin('b')).failed(bad);
     expect(store.values, isEmpty);
   });
 
@@ -183,7 +217,7 @@ void main() {
     final link = NekoHostLink(
       config: _config,
       kicks: kicks.stream,
-      loadPassword: () async {
+      beginLogin: () async {
         attempts++;
         throw StateError('credential store offline');
       },
@@ -200,12 +234,12 @@ void main() {
   });
 
   test('cancelling an active retry before credential lookup finishes skips the native handshake', () async {
-    final credential = Completer<String?>();
-    final link = NekoHostLink(config: _config, loadPassword: () => credential.future);
+    final credential = Completer<NekoLogin>();
+    final link = NekoHostLink(config: _config, beginLogin: () => credential.future);
     addTearDown(link.close);
     final pending = link.open();
     link.cancelPending();
-    credential.complete(null);
+    credential.complete(NekoLogin(null, (_) async {}));
     await expectLater(pending, throwsA(isA<HostLinkError>()));
     expect(link.status.error?.message, '已取消连接');
     expect(link.currentClient, isNull);

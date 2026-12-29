@@ -60,7 +60,8 @@ class NekoBridgeSession {
 }
 
 class NekoFfiException implements Exception {
-  const NekoFfiException(this.message);
+  const NekoFfiException(this.message, {this.code});
+  final String? code;
   final String message;
   @override
   String toString() => message;
@@ -198,7 +199,10 @@ class NekoFfi {
         final raw = _takeJson(b, b.connectBridge(p));
         final map = jsonDecode(raw) as Map<String, dynamic>;
         if (map['ok'] != true) {
-          throw NekoFfiException((map['error'] as String?) ?? 'NekoTunnel connection failed');
+          throw NekoFfiException(
+            (map['error'] as String?) ?? 'NekoTunnel connection failed',
+            code: map['code'] as String?,
+          );
         }
         final token = map['token'];
         if (token is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(token)) {

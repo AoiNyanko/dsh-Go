@@ -127,8 +127,23 @@ final nekoIdentityProvider = FutureProvider<NekoIdentity?>((ref) async {
   return NekoFfi.ensureIdentity(path);
 });
 
+class NekoLogin {
+  const NekoLogin(this.password, this._finish);
+  final String? password;
+  final Future<void> Function(bool) _finish;
+
+  Future<void> accepted() => _finish(true);
+
+  Future<void> failed(Object error) async {
+    if (error is NekoFfiException && error.code == 'password_rejected') {
+      await _finish(false);
+    }
+  }
+}
+
 class NekoHostsNotifier extends Notifier<NekoHostsState> {
-  final _temporary = <String, String>{};
+  final _candidates = <String, ({String password, bool remember})>{};
+  final _attempts = <String, Object>{};
   // One login only. No OTP is written to preferences or to the password store.
   final _codes = <String, (String, DateTime)>{};
   void supplyOtp(NekoHostConfig config, String code) {
@@ -188,15 +203,14 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
     } else {
       list.add(config);
     }
-    // Save the credential before publishing a host that can be opened immediately.
+    // Keep the last working secret until a replacement is authenticated.
     if (password != null) {
-      final store = ref.read(secretStoreProvider);
-      _temporary.remove(config.id);
-      if (remember && password.isNotEmpty) {
-        await store.write(_passwordKey(config.id), password);
+      _attempts.remove(config.id);
+      _candidates.remove(config.id);
+      if (password.isEmpty) {
+        if (idx >= 0) await ref.read(secretStoreProvider).delete(_passwordKey(config.id));
       } else {
-        if (idx >= 0) await store.delete(_passwordKey(config.id));
-        if (password.isNotEmpty) _temporary[config.id] = password;
+        _candidates[config.id] = (password: password, remember: remember);
       }
     }
     await _persist(list);
@@ -205,7 +219,8 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
 
   Future<void> remove(String id) async {
     await ready;
-    _temporary.remove(id);
+    _candidates.remove(id);
+    _attempts.remove(id);
     await ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.neko(id));
     final list = state.hosts.where((h) => h.id != id).toList();
     state = NekoHostsState(hosts: list, loaded: true);
@@ -214,11 +229,23 @@ class NekoHostsNotifier extends Notifier<NekoHostsState> {
     await store.delete(_passwordKey(id));
   }
 
-  Future<String?> loadPassword(String id) async {
-    final temporary = _temporary.remove(id);
-    if (temporary != null) return temporary;
+  Future<NekoLogin> beginLogin(String id) async {
+    final attempt = _attempts[id] = Object();
     final store = ref.read(secretStoreProvider);
-    return store.read(_passwordKey(id));
+    final key = _passwordKey(id);
+    final candidate = _candidates[id];
+    if (candidate != null && !candidate.remember) _candidates.remove(id);
+    final password = candidate?.password ?? await store.read(key);
+    return NekoLogin(password, (accepted) async {
+      if (_attempts[id] != attempt) return;
+      _attempts.remove(id);
+      if (candidate != null) {
+        _candidates.remove(id);
+        if (accepted && candidate.remember) await store.write(key, candidate.password);
+      } else if (!accepted && password != null) {
+        await store.delete(key);
+      }
+    });
   }
 }
 

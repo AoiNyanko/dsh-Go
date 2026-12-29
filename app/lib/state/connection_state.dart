@@ -386,7 +386,7 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
       final notifier = ref.read(nekoHostsProvider.notifier);
       final link = NekoHostLink(
         config: config,
-        loadPassword: () => notifier.loadPassword(config.id),
+        beginLogin: () => notifier.beginLogin(config.id),
         takeOtp: () => notifier.takeOtp(config),
         kicks: ref.read(networkKicksProvider),
       );
