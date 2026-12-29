@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/aoi-android*.yml
       - tooling/aoi/**
+      - tooling/build-apk.sh
       - tooling/build_number.py
       - tooling/check_runtime_bundle.py
       - runtime/**
@@ -34,6 +35,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.version.outputs.code }}
+      runtime: ${{ steps.version.outputs.runtime }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -43,6 +45,10 @@ jobs:
         run: |
           code=$(python3 -I tooling/build_number.py)
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # actions/cache evaluates its inputs again after the build. Hash only
+          # the checked-in tree, never the extracted engine or its symlinks.
+          tree=$(git rev-parse HEAD:runtime)
+          echo "runtime=$tree" >> "$GITHUB_OUTPUT"
 
   runtime:
     needs: version
@@ -64,7 +70,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/out/${{ matrix.abi }}
-          key: aoi-runtime-v1-${{ matrix.abi }}-${{ hashFiles('runtime/**') }}
+          key: aoi-runtime-v1-${{ matrix.abi }}-${{ needs.version.outputs.runtime }}
       - if: steps.engine.outputs.cache-hit != 'true'
         run: bash runtime/build-runtime.sh "$ABI"
       - run: python3 -I tooling/check_runtime_bundle.py ${{ matrix.flavor }}
@@ -85,13 +91,15 @@ jobs:
     strategy: *android
     steps:
       - *checkout
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: tunnel
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: AoiNyanko/NekoTunnel
           ref: 3474ff040f9db2fb8eebd2aa12ae1182fea63b07 # v0.1.4
           path: .deps/nekotunnel
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: rustdesk
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: AoiNyanko/rustdesk-neko
           ref: f247dfabe1e7ed7e74d7a7ebb0a19ae51ba1c790
@@ -100,7 +108,8 @@ jobs:
             src
           path: .deps/rustdesk
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: common
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: AoiNyanko/hbb_common-neko
           ref: 954e0b5145049c9ce2fe87fa4941d3291b2f0888
@@ -110,7 +119,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: jni/${{ matrix.abi }}
-          key: aoi-jni-${{ matrix.abi }}-${{ hashFiles('.github/workflows/aoi-android.yml', 'tooling/aoi/build-neko.sh') }}
+          key: aoi-jni-${{ matrix.abi }}-${{ env.ANDROID_NDK_VERSION }}-${{ steps.tunnel.outputs.commit }}-${{ steps.rustdesk.outputs.commit }}-${{ steps.common.outputs.commit }}-${{ hashFiles('tooling/aoi/build-neko.sh') }}
       - if: steps.native.outputs.cache-hit != 'true'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION"
@@ -163,9 +172,9 @@ jobs:
           sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|;s/-all.zip/-bin.zip/' android/gradle/wrapper/gradle-wrapper.properties
           flutter pub get --enforce-lockfile
       - name: Build the independent app for one ABI
-        working-directory: app
         run: |
-          flutter build apk --debug --no-pub --flavor "$FLAVOR" --target-platform "android-$FLAVOR" --build-number "$CODE"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          bash tooling/build-apk.sh --debug -f "$FLAVOR" --build-number "$CODE" -- --no-pub
       - name: Sign and check the Debug APK and detached v4 signature
         run: |
           apk="DSH-Go-$FLAVOR-debug.apk"
