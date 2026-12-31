@@ -64,7 +64,6 @@ class _LoanBar extends ConsumerStatefulWidget {
 class _LoanBarState extends ConsumerState<_LoanBar> {
   NekoLoan? _loan;
   NekoToolApi? _local;
-  NekoToolApi? _remote;
   ModalRoute<Object?>? _consent;
   String _message = '正在连接本机工具…';
   bool _stopped = false;
@@ -80,7 +79,7 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
   @override
   void initState() {
     super.initState();
-    // Allow the previous session's bar to withdraw before starting the next poll.
+    // Allow the previous session's bar to withdraw before starting the next stream.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_current) unawaited(_start());
     });
@@ -104,11 +103,13 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
         setState(() => _message = '所选工具暂时离线');
         return;
       }
-      final remote = _remote = NekoToolApi.remote(widget.bridge);
       final loan = _loan = NekoLoan(
         session: widget.session,
         tools: tools,
-        send: remote.post,
+        connect: () => openLoanSocket(widget.bridge.port, widget.bridge.token),
+        isCurrent: () => _current,
+        dismiss: _dismissConsent,
+        onLog: (event) => debugPrint('[NekoTunnel] lending $event'),
         confirm: _confirm,
         onStatus: (message) {
           if (_current && _message != message) setState(() => _message = message);
@@ -120,7 +121,8 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
       );
       setState(() => _message = '已向当前对话提供 ${tools.length} 项工具 · 同步授权状态中');
       await loan.run();
-    } on Object {
+    } on Object catch (e) {
+      debugPrint('[NekoTunnel] lending startup ${e.runtimeType}');
       if (_current) setState(() => _message = '工具共享已停止，请检查两端插件或连接');
     } finally {
       _dismissConsent();
@@ -183,8 +185,23 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
     _stopped = true;
     _dismissConsent();
     _local?.close();
-    final loan = _loan, remote = _remote;
-    if (loan != null) widget.link.previousLoan = loan.close().whenComplete(() => remote?.close());
+    final loan = _loan;
+    if (loan != null) widget.link.previousLoan = loan.close();
+  }
+
+  Future<void> _withdraw() async {
+    if (!_current) return;
+    setState(_stop);
+    final current = ref.read(nekoHostsProvider).byId(widget.config.id);
+    if (current == null || current.hostKey != widget.bridge.hostKey) return;
+    try {
+      await ref.read(nekoHostsProvider.notifier).save(current.copyWith(lend: const []));
+    } on Object catch (e) {
+      debugPrint('[NekoTunnel] lending withdrawal persistence ${e.runtimeType}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本次共享已停止，未能保存设置，请在主机设置中关闭工具共享')));
+      }
+    }
   }
 
   @override
@@ -201,7 +218,7 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
             const Icon(Icons.devices, size: 17),
             const SizedBox(width: 6),
             Expanded(child: Text(_message, style: Theme.of(context).textTheme.bodySmall)),
-            TextButton(onPressed: () => setState(_stop), child: const Text('停止借用')),
+            TextButton(onPressed: _withdraw, child: const Text('停止借用')),
           ],
         );
 }

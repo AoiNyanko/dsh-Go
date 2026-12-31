@@ -131,7 +131,7 @@ function desktopAssets(root,ctx,peer){
 
 // Use a separate ephemeral credential for each authenticated tunnel session.
 // It exists only on the Host loopback hop. Never forward a Desktop owner cookie.
-export function peerProvider(ctx,{webRoot,onPeer,onPrompt}={}){
+export function peerProvider(ctx,{webRoot,onPeer,onPrompt,onLend}={}){
   const peers=new Map()
   const unregister=ctx.connection.authentication.register({
     authenticate({headers}){
@@ -176,7 +176,7 @@ export function peerProvider(ctx,{webRoot,onPeer,onPrompt}={}){
         }
         forward(x,target)
       })
-      return {service,async close(){
+      return {service,lend:onLend && (socket=>onLend(peer,socket)),async close(){
         peers.delete(cookie)
         agent.destroy()
         await peer.dispose()
@@ -212,9 +212,21 @@ export async function registerHarness({ipc,launchUrl,provider}){
       },15000)
       entry.idle.unref()
     })
-    const {service}=await entry.ready
+    const {service,lend}=await entry.ready
     if(socket.destroyed)return
-    service.emit('connection',socket)
+    // One authenticated MUX stream per local socket. NUL cannot start an HTTP method.
+    if(lend){
+      const idle=()=>socket.destroy()
+      socket.setTimeout(15000,idle)
+      socket.once('data',first=>{
+        socket.setTimeout(0)
+        socket.off('timeout',idle)
+        socket.pause()
+        socket.unshift(first)
+        if(first[0]===0)lend(socket)
+        else {service.emit('connection',socket);socket.resume()}
+      })
+    }else service.emit('connection',socket)
     socket.resume()
   })
   return {close:async()=>{

@@ -31,8 +31,47 @@ function endCall(call,error,value){
   call.peer.calls.delete(call.id)
   call.signal?.removeEventListener('abort',call.abort)
   clearTimeout(call.timer)
+  if(error&&call.sent&&call.peer.send)call.peer.send({type:'cancel',id:call.id})
   if(error)call.reject(Error(error))
   else call.resolve({result:value??null})
+}
+
+const frameLimit=2*1024*1024
+export const loanHello='\0NTL1\n'
+export function writeLoan(socket,frame){
+  if(socket.destroyed)return
+  const line=JSON.stringify(frame)+'\n'
+  if(socket.writableLength>frameLimit||Buffer.byteLength(line)>frameLimit){socket.destroy();return}
+  socket.write(line)
+}
+export async function loanFrames(socket,receive,hello=false){
+  // Outgoing pings must not keep a half-open stream alive.
+  const idle=setTimeout(()=>socket.destroy(Object.assign(Error('idle'),{code:'ETIMEDOUT'})),45000)
+  idle.unref()
+  let pending='',size=0
+  socket.setEncoding('utf8')
+  try{
+    for await(const chunk of socket){
+      let start=0
+      while(start<chunk.length){
+        const end=chunk.indexOf('\n',start)
+        const part=chunk.slice(start,end<0?chunk.length:end)
+        size+=Buffer.byteLength(part)
+        if(size>=frameLimit)reject()
+        pending+=part
+        if(end<0)break
+        idle.refresh()
+        if(hello){
+          if(pending+'\n'!==loanHello)reject()
+          hello=false
+        }else{
+          if(pending.startsWith('HTTP/'))throw Object.assign(Error('old host'),{code:'UNSUPPORTED_HOST'})
+          await receive(JSON.parse(pending))
+        }
+        pending='';size=0;start=end+1
+      }
+    }
+  }finally{clearTimeout(idle)}
 }
 
 export async function installLending(ctx,dir){
@@ -88,6 +127,7 @@ export async function installLending(ctx,dir){
     if(active.get(peer.sessionId)!==peer)return
     active.delete(peer.sessionId)
     clearTimeout(peer.timer)
+    peer.socket?.destroy()
     peer.wake?.()
     for(const c of peer.calls.values())endCall(c,c.sent?'provider_offline_result_unknown':'provider_offline')
     sync()
@@ -103,7 +143,10 @@ export async function installLending(ctx,dir){
       c.timer=setTimeout(c.abort,90000)
       peer.calls.set(c.id,c)
       signal?.addEventListener('abort',c.abort,{once:true})
-      peer.wake?.()
+      if(peer.send){
+        c.sent=true
+        peer.send({type:"call",id:c.id,tool:c.tool,args,sessionId:session})
+      }else peer.wake?.()
     })
   }
   function sync(){
@@ -166,6 +209,7 @@ export async function installLending(ctx,dir){
     }
     for(const peer of active.values())for(const c of peer.calls.values())
       if(bindings.get(c.ref+':'+c.sessionId)?.peer!==peer)endCall(c,c.sent?'revoked_result_unknown':'revoked')
+    for(const peer of active.values())peer.status?.()
   }
   function bind(peer,{sessionId,publicKey}){
     if(!sessionId||!publicKey||peer.signal.aborted||peers.has(peer))reject()
@@ -197,16 +241,8 @@ export async function installLending(ctx,dir){
     await save()
     return {ok:true}
   }
-  async function poll(auth,p,signal){
-    let peer=peers.get(auth)
-    if(closed||!peer||auth.signal.aborted)reject()
-    const loan=text(p.loan??'',64)
-    if(p.action==='close'){if((peer.loan??'')===loan)withdraw(peer);return {ok:true}}
-    const previous=peer
-    if((peer.loan??'')!==loan)peer={sessionId:peer.sessionId,publicKey:peer.publicKey,
-      loan,removed:peer.removed,items:new Map(),calls:new Map(),sessions:[]}
-    if(p.action!=='poll'||peer.polling||!Array.isArray(p.tools)||p.tools.length>64||
-      !Array.isArray(p.results)||p.results.length>32)reject()
+  function prepare(peer,p){
+    if(!Array.isArray(p.tools)||p.tools.length>64)reject()
     const source=(text(p.name,100)||'Harness')+' · '+digest(peer.publicKey).slice(0,8)
     const sessions=ids(p.sessions),items=new Map(),newRows=[],offered=new Set()
     peer.removed??=new Set()
@@ -221,6 +257,88 @@ export async function installLending(ctx,dir){
       items.set(id,t)
     }
     if(grant.size+newRows.length>512)reject()
+    return {sessions,items,newRows}
+  }
+  function states(peer,tools){
+    const {sessions,items}=peer
+    return tools.map(raw=>{
+      const id=[...items].find(([,t])=>t.id===raw.id)?.[0]
+      const row=grant.get(id)
+      const state=!row?'removed':!row.approved?'pending':!row.enabled?'disabled':
+        sessions.some(s=>bindings.get(id+':'+s)?.peer===peer)?'ready':
+        sessions.some(s=>checkRoute({...row,sessions},s))?'waiting':'blocked'
+      return {id:raw.id,state}
+    })
+  }
+
+  // The scoped IPC preamble is the sole authority for identity and session.
+  // A replacement owns fresh call IDs. A late FIN cannot evict that replacement.
+  function stream(auth,socket){
+    let peer,last='',reason='eof',ready=false
+    const log=code=>{
+      const level=code==='stream_error'||code==='idle_timeout'?'warn':'info'
+      ctx.logger?.[level]?.('[NekoTunnel] lending '+code+' session='+(auth.signal.aborted?'closed':'active'))
+    }
+    const send=msg=>writeLoan(socket,msg)
+    function status(){
+      if(!ready)return
+      const offers=states(peer,peer.tools),key=JSON.stringify(offers)
+      if(last!==key){last=key;send({type:'status',offers})}
+    }
+    function stop(){
+      if(peer)withdraw(peer)
+      socket.destroy()
+    }
+    const channel=loanFrames(socket,async msg=>{
+      const previous=peers.get(auth)
+      if(closed||auth.signal.aborted||!previous)reject()
+      if(!peer){
+        if(msg.type!=='offer')reject()
+        peer={sessionId:previous.sessionId,publicKey:previous.publicKey,removed:previous.removed,
+          calls:new Map(),tools:msg.tools,send,status,socket}
+        const {sessions,items,newRows}=prepare(peer,msg)
+        withdraw(previous)
+        peers.set(auth,peer)
+        active.set(peer.sessionId,peer)
+        peer.sessions=sessions
+        peer.items=items
+        for(const row of newRows)grant.set(row.id,row)
+        if(newRows.length)await save()
+        if(active.get(peer.sessionId)!==peer)return
+        ready=true
+        sync()
+        log('attached')
+        return
+      }
+      if(previous!==peer||active.get(peer.sessionId)!==peer||socket.destroyed)reject()
+      if(msg.type==='scope'){peer.sessions=ids(msg.sessions);sync();return}
+      if(msg.type==='stop'){reason='stopped';stop();return}
+      if(msg.type==='ping'){send({type:'pong'});return}
+      if(msg.type!=='result')reject()
+      const c=peer.calls.get(msg.id)
+      if(c?.sent)endCall(c,msg.error?'provider_failed':null,msg.value)
+    },true)
+    channel.catch(e=>{
+      if(reason==='stopped')return
+      if(peer&&active.get(peer.sessionId)!==peer)reason='detached'
+      else reason=e.code==='ETIMEDOUT'?'idle_timeout':'stream_error'
+    })
+      .finally(()=>{stop();log(reason)})
+  }
+
+  // Compatibility for already installed poll-only controllers.
+  async function poll(auth,p,signal){
+    let peer=peers.get(auth)
+    if(closed||!peer||auth.signal.aborted)reject()
+    if(peer.socket&&active.get(peer.sessionId)===peer)reject()
+    const loan=text(p.loan??'',64)
+    if(p.action==='close'){if((peer.loan??'')===loan)withdraw(peer);return {ok:true}}
+    const previous=peer
+    if(peer.socket||(peer.loan??'')!==loan)peer={sessionId:peer.sessionId,publicKey:peer.publicKey,
+      loan,removed:peer.removed,items:new Map(),calls:new Map(),sessions:[]}
+    if(p.action!=='poll'||peer.polling||!Array.isArray(p.tools)||p.tools.length>64||
+      !Array.isArray(p.results)||p.results.length>32)reject()
+    const {sessions,items,newRows}=prepare(peer,p)
     peer.polling=true
     clearTimeout(peer.timer)
     const abort=()=>withdraw(peer)
@@ -247,14 +365,7 @@ export async function installLending(ctx,dir){
       })
       signal.throwIfAborted()
       const calls=ready().map(c=>{c.sent=true;return {id:c.id,tool:c.tool,args:c.args,sessionId:c.sessionId}})
-      const offers=p.tools.map(raw=>{
-        const id=[...items].find(([,t])=>t.id===raw.id)?.[0]
-        const row=grant.get(id)
-        const state=!row?'removed':!row.approved?'pending':!row.enabled?'disabled':
-          sessions.some(s=>bindings.get(id+':'+s)?.peer===peer)?'ready':
-          sessions.some(s=>checkRoute({...row,sessions},s))?'waiting':'blocked'
-        return {id:raw.id,state}
-      })
+      const offers=states(peer,p.tools)
       return {ok:true,calls,offers}
     }catch(e){withdraw(peer);throw e}
     finally{
@@ -330,5 +441,5 @@ export async function installLending(ctx,dir){
     seen.clear()
     await pending
   }
-  return {bind,prompt,list,manage,poll,tools,execute,close}
+  return {bind,stream,prompt,list,manage,poll,tools,execute,close}
 }

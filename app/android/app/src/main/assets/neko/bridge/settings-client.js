@@ -712,21 +712,25 @@ window.__ModuleLoader__.load({
         !offline&&h('iframe',{className:'nt-frame',style:{display:['slow','failed','forwarded'].includes(phase)?'none':undefined},name,ref:frame,title:'远程工作区 · '+(remote.name||remote.peer),
           sandbox:'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads allow-popups'}))
     }
-    function ProjectGroup({item:x,open,active}){
+    function ProjectGroup({item:x,open,active,canCreate}){
       const [closed,C]=useState(false)
       return h('section',{className:'nt-project'},
         h('div',{className:'nt-heading'},
           h('button',{type:'button',onClick:()=>C(!closed),'aria-expanded':!closed,title:x.path},(closed?'▸ ':'▾ ')+(x.name||x.path)),
-          x.id&&h('button',{type:'button','aria-label':'在 '+x.name+' 新建会话',title:'新建会话',onClick:()=>open({workspaceId:x.id})},'＋')),
+          canCreate&&x.id&&h('button',{type:'button','aria-label':'在 '+x.name+' 新建会话',title:'新建会话',onClick:()=>open({workspaceId:x.id})},'＋')),
         !closed&&h('div',null,x.path&&h('small',{title:x.path},x.path),
           ...x.sessions.map(s=>h('button',{type:'button',key:s.id,title:s.title,'aria-pressed':active===s.id,
             onClick:()=>open({sessionId:s.id})},s.title||'未命名会话'))))
     }
     function Instance({remote:x,open,active,local,refresh,search,archive}){
       const [list,L]=useState(null),[error,E]=useState(false)
+      const [native,N]=useState(x.id==='local'?true:null)
       useEffect(()=>{
         if(x.id==='local'||x.connecting||x.offline)return
         let disposed=false,timer
+        // Browser reachability is independent of the controller's tunnel.
+        // Recheck on an explicit refresh, never on each directory poll.
+        void reachable(x).then(ok=>{if(!disposed)N(ok)})
         async function load(){
           try{
             if(document.hidden)return
@@ -743,14 +747,15 @@ window.__ModuleLoader__.load({
         (archive==='all'||(archive==='archived')===!!s.archived)&&s.title.toLowerCase().includes(query))
       })).filter(p=>p.sessions.length||(!query&&archive!=='archived'))
       return h('section',{className:'nt-host'},
-        row(h('strong',null,x.name||x.peer),x.id!=='local'&&h('small',null,x.connecting?'正在连接':x.offline?'已离线':x.path||'已连接')),
+        row(h('strong',null,x.name||x.peer),x.id!=='local'&&h('small',null,x.connecting?'正在连接':x.offline?'已离线':x.path||'已连接'),
+          native===false&&h('span',{className:'nt-readonly',title:'浏览器无法访问主控的本机工作区。恢复访问后请刷新。'},'只读历史')),
         x.offline?button('连接该设备',()=>open(x,null)):
         !x.connecting&&h('div',null,
           error&&hint('项目列表暂不可用。'),
           !error&&!items&&hint('加载中…'),
           items&&!items.length&&hint(query?'未找到匹配的会话':'暂无项目'),
-          ...(items||[]).map(item=>h(ProjectGroup,{key:item.id?'w:'+item.id:'p:'+item.path,item,active,open:t=>open(x,t)})),
-          x.id!=='local'&&button('打开工作区',()=>open(x,{}))))
+          ...(items||[]).map(item=>h(ProjectGroup,{key:item.id?'w:'+item.id:'p:'+item.path,item,active,canCreate:native,open:t=>open(x,t)})),
+          x.id!=='local'&&native&&button('打开工作区',()=>open(x,{}))))
     }
     function Projects({services,navigation}){
       const split=useRef(null)
@@ -819,7 +824,7 @@ window.__ModuleLoader__.load({
           target?h(RemoteFrame,{key:target.host.generation+':'+reload,remote:remote||target.host,offline:!remote,
             manage:()=>S({id:target.host.id}),target:target.t,onSession:id=>A({id,generation:target.host.generation}),onReload:()=>L(n=>n+1)}):
           h('section',{className:'nt-blank'},h('h3',null,'选择项目或会话'),
-            hint('在项目名称旁选择 ＋，在对应实例新建会话。'),
+            hint('选择会话查看消息。在支持新建的项目旁选择 ＋，即可在对应实例新建会话。'),
             button('连接远端',()=>S({}),false,true))))
     }
     function Panel({tab:initialTab='connect',initial,open,sessions}){
@@ -935,7 +940,8 @@ window.__ModuleLoader__.load({
     .nt-config :is(input:not([type=checkbox]),select,textarea,button){min-width:0;font:inherit;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2,#8885);border-radius:9px;padding:8px 11px}
     .nt-config :is(input:not([type=checkbox]),textarea,select){width:100%;box-sizing:border-box}
     .nt-config summary,.nt-config button{cursor:pointer}.nt-config button:disabled{opacity:.5;cursor:default}
-    .nt-config button:not(:disabled):hover{background-color:color-mix(in srgb,currentColor 8%,transparent)}
+    .nt-config button:not(:disabled,[aria-pressed=true],.nt-main):hover{background-color:color-mix(in srgb,currentColor 8%,transparent)}
+    .nt-config button:is([aria-pressed=true],.nt-main):not(:disabled):hover{color:#fff;background-color:#284799}
     .nt-config button[aria-pressed=true],.nt-config button.nt-main:not(:disabled){color:#fff;background:#3459ba;border-color:#3459ba}
     .nt-config code{overflow-wrap:anywhere;font-size:14px}.nt-config .nt-live{color:#188457}
     .nt-config p{margin:0;line-height:1.6}.nt-config>p{margin-top:10px}.nt-config .nt-hint{opacity:.76;font-size:13px}
@@ -958,6 +964,7 @@ window.__ModuleLoader__.load({
     .nt-work .nt-split{display:flex;flex:1;min-height:0;min-width:0}
     .nt-work .nt-tree{flex:0 0 clamp(210px,28%,340px);overflow:auto;padding:12px;box-sizing:border-box;background:var(--dsw-specific-sidebar-fill,transparent);border-right:1px solid var(--dsw-alias-border-l2,#8884)}
     .nt-work .nt-host{padding:14px 0 8px;overflow-wrap:anywhere}
+    .nt-work .nt-readonly{border:1px solid #8886;border-radius:5px;padding:2px 6px;font-size:12px}
     .nt-work .nt-filter{display:grid;gap:8px}
     .nt-work .nt-filter label{display:flex;align-items:center;gap:8px;font-size:13px}
     .nt-work .nt-filter :is(input,select){min-width:0;flex:1;padding:6px}
