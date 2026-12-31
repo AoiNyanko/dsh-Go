@@ -233,9 +233,22 @@ export async function harnessClient({session,service='harness',onUpgrade,browser
   const secret=randomBytes(32).toString('hex')
   const name='dsh-auth-neko-'+randomBytes(10).toString('hex')
   let authority
-  const tickets=new Map(),targets=new Map()
+  const probe=randomBytes(16).toString('hex')
+  const tickets=new Map(),targets=new Map(),readers=new Set()
   const server=handlers(x=>{
     const h=x.request.headers
+    // A forwarded controller tab has a different loopback. Check the listener
+    // before posting the one-use ticket there. No cookies or session data.
+    if(browser&&!x.socket&&x.request.url==='/__neko/probe'&&x.request.method==='GET'&&
+       h.host===authority&&h.origin===browser&&!h.cookie){
+      return x.response.writeHead(200,{'Content-Type':'text/plain','Cache-Control':'no-store',
+        'Access-Control-Allow-Origin':browser}).end(probe)
+    }
+    // Server-side read-only follower. The private header is stripped by forward().
+    if(x.socket&&x.request.url==='/api/remote.mux'&&!h.origin&&
+       h.host==='127.0.0.1:'+server.address().port&&readers.delete(h['x-neko-session'])){
+      return forward(x,{agent,host:'127.0.0.1',port:80})
+    }
     // A separate host-only cookie for each remote workspace. Never put an
     // owner credential, launch ticket, or tunnel password in a URL.
     if(browser && !x.socket && x.request.url==='/__neko/open' && h.host===authority &&
@@ -297,7 +310,7 @@ export async function harnessClient({session,service='harness',onUpgrade,browser
   // Keep raw requests on the same authenticated tunnel, without handing Host
   // cookies to the browser or resolving a local proxy hostname from Node.
   function request(path,body,signal){
-    if(closed||!['/api/nekotunnel/lend','/api/session/list','/__neko/workspaces'].includes(path))
+    if(closed||!['/api/nekotunnel/lend','/api/session/list','/__neko/workspaces','/api/session/page','/api/session/events'].includes(path))
       return Promise.reject(Error('Unsupported workspace request'))
     return new Promise((resolve,reject)=>{
       const payload=body===undefined?undefined:Buffer.from(JSON.stringify(body))
@@ -312,7 +325,7 @@ export async function harnessClient({session,service='harness',onUpgrade,browser
         })
         res.on('end',()=>{
           try{
-            if(res.statusCode!==200)throw Error('Workspace unavailable')
+            if(res.statusCode!==200)throw Object.assign(Error('Workspace unavailable'),{status:res.statusCode})
             resolve(JSON.parse(Buffer.concat(chunks).toString()))
           }catch(e){reject(e)}
         })
@@ -321,5 +334,13 @@ export async function harnessClient({session,service='harness',onUpgrade,browser
       req.end(payload)
     })
   }
-  return {origin,name,secret,close,launch,request}
+  function followSocket(){
+    if(closed)throw Error('Device offline')
+    const key=randomBytes(32).toString('hex')
+    const socket=new WebSocket('ws://127.0.0.1:'+server.address().port+'/api/remote.mux',{headers:{'x-neko-session':key}})
+    readers.add(key)
+    socket.addEventListener('close',()=>readers.delete(key),{once:true})
+    return socket
+  }
+  return {origin,name,secret,close,launch,request,followSocket,probe}
 }

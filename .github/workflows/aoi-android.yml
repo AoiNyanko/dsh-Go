@@ -95,7 +95,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: AoiNyanko/NekoTunnel
-          ref: ea43723d98b218b2c05f5e48f6af703b5a45fcff # v0.2.2
+          ref: e8e12fd1917f7fee251780e4c8e0c0633bbb619c # v0.2.3
           path: .deps/nekotunnel
           persist-credentials: false
       - name: Require Android bridge assets from the pinned NekoTunnel source
@@ -222,7 +222,7 @@ jobs:
           cat > notes.md <<EOF
           **Android Debug only** · io.aoinyanko.dshapp.test · versionCode $CODE
 
-          - [NekoTunnel 0.2.2](https://github.com/AoiNyanko/NekoTunnel/tree/ea43723d98b218b2c05f5e48f6af703b5a45fcff) adds persistent delegation, live tool status and connection recovery. This build also supports older Harness history endpoints.
+          - [NekoTunnel 0.2.3](https://github.com/AoiNyanko/NekoTunnel/tree/e8e12fd1917f7fee251780e4c8e0c0633bbb619c) keeps user messages unchanged when lending tools. Update the receiving Host as well. The new session-scoped device query reports available providers without editing chat history.
           - Saved relay addresses stay pinned. Leave the relay blank to follow the ID server. Unlisted nodes keep the default transport.
           - ARM64 (arm64-v8a) and x64 (x86_64) are separate APKs. Choose one matching the device.
           - Each APK includes v2 and v3 signatures. Keep its matching .apk.idsig file alongside it for v4 incremental installation.

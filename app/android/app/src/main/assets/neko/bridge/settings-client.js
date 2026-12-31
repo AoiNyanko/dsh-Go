@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
       return h('label',{className:'nt-check'},h('input',{type:'checkbox',checked,disabled,onChange:e=>set(e.target.checked)}),title)
     }
     function select(title,value,set,options){
-      return h('label',null,title,h('select',{value,onChange:e=>set(e.target.value)},
+      return h('label',null,title,h('select',{'aria-label':title,value,onChange:e=>set(e.target.value)},
         ...Object.entries(options).map(([key,text])=>h('option',{value:key,key},text))))
     }
     function Invite({id}){
@@ -135,6 +135,29 @@ window.__ModuleLoader__.load({
             button('清除固定密码',()=>change(true),busy)),
           message&&h('p',{role:'status'},message)))
     }
+    function Classic({profile,external,sharing,busy,run}){
+      const legacy=profile.legacy
+      const [files,F]=useState(legacy.files),[terminal,T]=useState(legacy.terminal),[forward,P]=useState(legacy.port_forward)
+      const [share,S]=useState(!!legacy.files)
+      const blocked=external?'请在管理独立服务的终端使用 nekotunnel legacy 配置。':
+        !legacy.linux?'仅 Linux 被控端支持传统服务。':sharing?'请先停止共享，再保存并重新开启。':''
+      const incompatible=legacy.totp?'传统客户端不支持两步验证。':profile.mode==='approve'?'传统客户端需要密码登录。':
+        legacy.pinned?'白名单仅允许已绑定公钥的设备，传统客户端无法验证公钥。':''
+      const disabled=!!blocked||busy,enabled=share||terminal||forward
+      const changed=(share?files:'')!==legacy.files||terminal!==legacy.terminal||forward!==legacy.port_forward
+      return h('details',null,h('summary',null,'传统 RustDesk 兼容'),
+        h('div',{className:'nt-form nt-space'},
+          hint('仅适用于传统客户端。远程桌面始终关闭。NekoTunnel 连接仍使用独立授权。'),
+          blocked&&hint(blocked),incompatible&&hint(incompatible),
+          profile.enabled&&hint('传统客户端只声明 ID，无法验证设备公钥。已绑定公钥的条目不会放行。'),
+          check('共享专用目录',share,S,disabled),
+          share&&field('已有目录的绝对路径',files,F,{disabled,placeholder:'/srv/share'}),
+          check('允许 Shell（以服务账户执行命令）',terminal,T,disabled),
+          check('允许 TCP 转发（可访问本机及其可达的内网服务）',forward,P,disabled),
+          hint('实际访问还受服务器权限限制。保存后请核对随 Harness 启动共享的设置。'),
+          button('保存兼容设置',()=>run('legacy',{files:share?files:null,terminal,port_forward:forward}),
+            disabled||!changed||(enabled&&!!incompatible)||(share&&(!files.startsWith('/')||files==='/')))))
+    }
     function Share({data:d,busy,run}){
       const [show,S]=useState(false)
       return h('div',{className:'nt-pane'},
@@ -146,6 +169,7 @@ window.__ModuleLoader__.load({
           h('label',{className:'nt-check'},h('input',{type:'checkbox',checked:d.auto,disabled:busy,
             onChange:e=>run('auto',{enabled:e.target.checked})}),'随 Harness 启动共享')),
         !d.sharing&&!d.external&&h(Policy,{profile:d.profile,busy,run}),
+        d.profile.legacy&&h(Classic,{key:JSON.stringify(d.profile.legacy),profile:d.profile,external:d.external,sharing:d.sharing,busy,run}),
         d.sharing&&d.password&&row('临时密码',h('code',null,show?d.password:'••••••••'),
           button(show?'隐藏':'显示',()=>S(!show)),button('换一换',()=>run('refresh_password'),busy)),
         !d.external&&h(PermanentPassword,{busy,run,sharing:d.sharing,mode:d.profile.mode}),
@@ -184,6 +208,12 @@ window.__ModuleLoader__.load({
       document.body.append(form)
       try{form.submit()}finally{form.remove()}
     }
+    async function reachable(remote){
+      if(!remote.probe)return true
+      const value=await fetch(remote.origin+'/__neko/probe',{credentials:'omit',redirect:'error',
+        referrerPolicy:'no-referrer',signal:AbortSignal.timeout(2500)}).then(r=>r.text()).catch(()=>'')
+      return value===remote.probe
+    }
     function Connected({remote:x,busy,run,open}){
       const [requests,Q]=useState(null),[error,E]=useState('')
       async function list(){
@@ -191,7 +221,8 @@ window.__ModuleLoader__.load({
         catch{Q(null);E('请先由远端机主向当前连接委托审批。')}
       }
       async function standalone(){
-        try{launchForm(await call('launch',{id:x.id}))}
+        if(!await reachable(x)){E('此浏览器无法访问主控的本机端口，请通过「查看项目」读取会话。');return}
+        try{launchForm(await call('launch',{id:x.id,generation:x.generation}))}
         catch{E('打开失败，请检查连接并允许打开新标签页。')}
       }
       return h('article',{className:'nt-entry'},
@@ -360,6 +391,7 @@ window.__ModuleLoader__.load({
         row(h('strong',null,x.name),h('span',{className:x.online?'nt-live':''},x.online?'在线':'来源已离线'),
           h('span',null,!x.approved?'等待确认':!x.enabled?'已停用':'已允许')),
         hint('提供方 · '+x.source+'　可用会话 · '+allowed),
+        !!x.sentFrom?.length&&hint('最近一轮由此设备发起 · '+x.sentFrom.map(id=>items[id]?.title||id.slice(0,8)).join('、')),
         row(!x.approved?button('确认接收',()=>change('approve'),busy,true):
           button(x.enabled?'停用':'启用',()=>change(x.enabled?'disable':'enable'),busy),
           button('移除',()=>{if(confirm('移除该托管项并撤销使用许可？'))change('remove')},busy)),
@@ -442,9 +474,9 @@ window.__ModuleLoader__.load({
       function collect(ids){
         return ids.flatMap(id=>{
           const s=index.byId[id]
-          if(!s||s.parentId||s.blank||projects.archivedSessionIds?.includes(id))return []
+          if(!s||s.parentId||s.blank)return []
           seen.add(id)
-          return [{id,title:s.title||s.displayTitle||'未命名会话'}]
+          return [{id,title:s.title||s.displayTitle||'未命名会话',archived:projects.archivedSessionIds?.includes(id)}]
         })
       }
       const list=projects.items.map(p=>({id:p.workspaceId,path:p.path,name:p.title,sessions:collect(p.sessionIds)}))
@@ -503,7 +535,13 @@ window.__ModuleLoader__.load({
             if(embedded&&!signal.aborted)window.parent.postMessage({channel:frameMessage,kind,seq,sessionId},parentOrigin)
           }
           let last=-1
-          const disarm=embedded&&nativeSelection(scope.sessions.list,signal,id=>reply('selected',last,id))
+          const confirm=(id,fn)=>scope.sessions.using(id,{source:'nekoWorkspace',signal},fn)
+          const disarm=embedded&&nativeSelection(scope.sessions.list,signal,id=>{
+            const seq=last
+            void confirm(id,()=>{
+              if(seq===last&&scope.sessions.list.getSnapshot().byId[id]?.retainedBy?.mainView)reply('selected',seq,id)
+            }).catch(()=>{})
+          })
           async function navigate(t,seq){
             if(!Number.isSafeInteger(seq)||seq<=last)return
             last=seq
@@ -520,8 +558,11 @@ window.__ModuleLoader__.load({
               // select a session or acknowledge a newly created one.
               const id=t.sessionId||await scope.uiWorkspace.connectWorkspace(t.workspaceId)
               if(signal.aborted||last!==seq)return
-              scope.uiWorkspace.openSession(id)
-              reply('shown',seq,id)
+              await confirm(id,()=>{
+                if(signal.aborted||last!==seq)return
+                scope.uiWorkspace.openSession(id)
+                reply('shown',seq,id)
+              })
             }catch{reply('failed',seq)}
           }
           if(embedded){
@@ -537,7 +578,64 @@ window.__ModuleLoader__.load({
         scope.effect(()=>{void start().catch(()=>{});return ()=>abort.abort()},'NekoTunnel: workspace navigation')
       })
     }
-    function RemoteFrame({remote,target,onSession,onReload}){
+    const historyErrors={denied:'没有读取此会话的权限。',missing:'远端已找不到此会话。',unsupported:'远端不支持此历史接口。',
+      offline:'设备已断开，请重新连接。',network:'历史同步中断，已保留读到的内容。'}
+    function History({remote,id,onRead}){
+      const [page,P]=useState(null),[error,E]=useState(''),[loading,L]=useState(false),[retry,R]=useState(0)
+      const params={id:remote.id,generation:remote.generation,sessionId:id}
+      const epoch=useRef(0),pane=useRef(null)
+      useEffect(()=>{
+        const abort=new AbortController()
+        epoch.current++
+        E('');L(false)
+        async function read(){
+          const res=await fetch(endpoint,{method:'POST',credentials:'same-origin',redirect:'error',signal:abort.signal,
+            headers:{'Content-Type':'application/json','X-NekoTunnel':'1'},body:JSON.stringify({action:'follow',...params})})
+          if(!res.ok)throw await res.json()
+          const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+          let tail=''
+          for(;;){
+            const {done,value}=await reader.read()
+            if(done)throw Error()
+            if(abort.signal.aborted)return
+            const lines=(tail+value).split('\n')
+            tail=lines.pop()
+            for(const line of lines){
+              const item=JSON.parse(line)
+              if(item.type==='error')throw item
+              const view=pane.current
+              const scroll=item.type==='snapshot'||view.scrollHeight-view.scrollTop-view.clientHeight<64
+              if(item.type==='snapshot'){P(item);onRead(id)}
+              else P(p=>({...p,messages:p.messages.concat(item.messages)}))
+              if(scroll)requestAnimationFrame(()=>{if(!abort.signal.aborted)view.scrollTop=view.scrollHeight})
+            }
+          }
+        }
+        read().catch(e=>{if(!abort.signal.aborted)E(historyErrors[e.code]||historyErrors.network)})
+        return ()=>{epoch.current++;abort.abort()}
+      },[retry])
+      async function older(){
+        const current=epoch.current
+        L(true)
+        try{
+          const data=await call('older',{...params,throughSeq:page.cursor,beforeSeq:page.before})
+          if(epoch.current!==current)return
+          const view=pane.current,top=view.scrollTop,height=view.scrollHeight
+          P(p=>({...p,more:data.more,before:data.before,messages:data.messages.concat(p.messages)}))
+          requestAnimationFrame(()=>{view.scrollTop=top+view.scrollHeight-height})
+        }catch(e){if(epoch.current===current)E(historyErrors[e.code]||historyErrors.network)}
+        finally{if(epoch.current===current)L(false)}
+      }
+      return h('section',{className:'nt-history',ref:pane},
+        hint('通过主控查看 · 只读历史。继续对话、文件和终端需要访问主控的本机工作区。'),
+        error&&row(h('span',{role:'alert'},error),button('重新同步',()=>R(n=>n+1))),
+        !page&&!error&&hint('正在读取历史…'),
+        page?.more&&button('加载更早的消息',older,loading),
+        page&&!page.messages.length&&hint('此页没有文字消息。'),
+        ...((page?.messages||[]).map(m=>h('article',{key:m.seq},h('strong',null,m.role==='user'?'用户':'助手'),
+          h('p',null,m.text||'（非文字消息）')))))
+    }
+    function RemoteFrame({remote,target,onSession,onReload,offline,manage}){
       const frame=useRef(null),request=useRef(null),ready=useRef(false)
       const session=useRef(onSession)
       session.current=onSession
@@ -575,13 +673,17 @@ window.__ModuleLoader__.load({
           if(typeof msg.sessionId==='string'&&msg.sessionId&&msg.sessionId.length<=180){
             job.selection=msg.sessionId
             session.current(msg.sessionId)
-            call('scope',{id:remote.id,sessionId:msg.sessionId}).catch(()=>{if(active&&job.seq===msg.seq)E('会话已打开，工具托管状态未确认。')})
+            call('scope',{id:remote.id,generation:remote.generation,sessionId:msg.sessionId}).catch(()=>{if(active&&job.seq===msg.seq)E('会话已打开，工具托管状态未确认。')})
           }
         }
         window.addEventListener('message',receive)
         async function launch(){
+          if(offline)return
+          const local=await reachable(remote)
+          if(!active)return
+          if(!local){set('forwarded');return}
           const t=current.current
-          const result=await call('launch',{id:remote.id,...t,embedded:true})
+          const result=await call('launch',{id:remote.id,generation:remote.generation,...t,embedded:true})
           if(!active)return
           if(result.origin!==remote.origin)throw Error('Workspace changed')
           request.current={origin:result.origin,seq:0,target:t}
@@ -589,22 +691,25 @@ window.__ModuleLoader__.load({
         }
         void launch().catch(()=>{if(active)set('failed')})
         return ()=>{active=false;ready.current=false;request.current=null;window.removeEventListener('message',receive)}
-      },[remote.id,remote.origin,name])
+      },[remote.id,remote.origin,name,offline])
       useEffect(()=>{send(target)},[target])
       useEffect(()=>{
-        if(phase!=='opening')return
+        if(offline||phase!=='opening')return
         const timer=setTimeout(()=>set('slow'),12000)
         return ()=>clearTimeout(timer)
-      },[phase,target])
+      },[phase,target,offline])
       async function separate(){
-        try{launchForm(await call('launch',{id:remote.id,...target}))}
+        try{launchForm(await call('launch',{id:remote.id,generation:remote.generation,...target}))}
         catch{E('打开失败，请检查连接。')}
       }
       return h('section',{className:'nt-view'},
-        (phase==='failed'||phase==='slow'||error)&&row(
+        offline?row(h('strong',null,'此设备已断开'),button('管理连接',manage)):
+          phase==='forwarded'&&!target.sessionId&&row(hint('此浏览器无法访问主控的本机工作区，可直接选择左侧会话查看历史。'),button('重试',onReload)),
+        ['slow','failed','forwarded'].includes(phase)&&target.sessionId&&h(History,{key:target.sessionId,id:target.sessionId,remote,onRead:onSession}),
+        !offline&&(phase==='failed'||phase==='slow'||error)&&row(
           h('span',{role:'status'},error||'未能确认工作区已打开。'),button('重试',onReload),button('新标签打开',separate)),
-        phase==='opening'&&hint('正在打开 '+(remote.name||remote.peer)+'…'),
-        h('iframe',{className:'nt-frame',name,ref:frame,title:'远程工作区 · '+(remote.name||remote.peer),
+        !offline&&phase==='opening'&&hint('正在打开 '+(remote.name||remote.peer)+'…'),
+        !offline&&h('iframe',{className:'nt-frame',style:{display:['slow','failed','forwarded'].includes(phase)?'none':undefined},name,ref:frame,title:'远程工作区 · '+(remote.name||remote.peer),
           sandbox:'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads allow-popups'}))
     }
     function ProjectGroup({item:x,open,active}){
@@ -617,7 +722,7 @@ window.__ModuleLoader__.load({
           ...x.sessions.map(s=>h('button',{type:'button',key:s.id,title:s.title,'aria-pressed':active===s.id,
             onClick:()=>open({sessionId:s.id})},s.title||'未命名会话'))))
     }
-    function Instance({remote:x,open,active,local,refresh}){
+    function Instance({remote:x,open,active,local,refresh,search,archive}){
       const [list,L]=useState(null),[error,E]=useState(false)
       useEffect(()=>{
         if(x.id==='local'||x.connecting||x.offline)return
@@ -633,24 +738,28 @@ window.__ModuleLoader__.load({
         void load()
         return ()=>{disposed=true;clearTimeout(timer)}
       },[x.id,x.origin,x.connecting,x.offline,refresh])
-      const items=x.id==='local'?local:list
+      const query=search.trim().toLowerCase()
+      const items=(x.id==='local'?local:list)?.map(p=>({...p,sessions:p.sessions.filter(s=>
+        (archive==='all'||(archive==='archived')===!!s.archived)&&s.title.toLowerCase().includes(query))
+      })).filter(p=>p.sessions.length||(!query&&archive!=='archived'))
       return h('section',{className:'nt-host'},
         row(h('strong',null,x.name||x.peer),x.id!=='local'&&h('small',null,x.connecting?'正在连接':x.offline?'已离线':x.path||'已连接')),
         x.offline?button('连接该设备',()=>open(x,null)):
         !x.connecting&&h('div',null,
           error&&hint('项目列表暂不可用。'),
           !error&&!items&&hint('加载中…'),
-          items&&!items.length&&hint('暂无项目'),
-          ...(items||[]).map(item=>h(ProjectGroup,{key:item.id,item,active,open:t=>open(x,t)})),
+          items&&!items.length&&hint(query?'未找到匹配的会话':'暂无项目'),
+          ...(items||[]).map(item=>h(ProjectGroup,{key:item.id?'w:'+item.id:'p:'+item.path,item,active,open:t=>open(x,t)})),
           x.id!=='local'&&button('打开工作区',()=>open(x,{}))))
     }
     function Projects({services,navigation}){
       const split=useRef(null)
-      const [filters,F]=useState(()=>navigation.id?[navigation.id]:[]),[dir,D]=useState(null)
+      const [filter,F]=useState(()=>navigation.id||'all'),[dir,D]=useState(null)
+      const [search,Q]=useState(()=>navigation.query||''),[searching,B]=useState(()=>!!navigation.query),[archive,H]=useState('active')
       const [target,T]=useState(null),[active,A]=useState(''),[menu,M]=useState(true),[settings,S]=useState(()=>navigation.tab?{tab:navigation.tab}:null)
       const [fault,E]=useState(''),[refresh,R]=useState(0),[reload,L]=useState(0),[local,P]=useState(null)
       useEffect(()=>{
-        navigation.id=null;navigation.tab=null
+        navigation.id=null;navigation.tab=null;navigation.query=''
         const update=()=>P(localProjects(services.workspaces,services.sessions))
         const stop=services.workspaces.list.subscribe(update),off=services.sessions.list.subscribe(update)
         update()
@@ -669,9 +778,16 @@ window.__ModuleLoader__.load({
         void load()
         return ()=>{disposed=true;clearTimeout(timer)}
       },[refresh])
-      const hosts=[{id:'local',name:'本机'},...(dir?.remotes||[])]
-      for(const f of dir?.favorites||[])if(!hosts.some(x=>x.id===f.id))hosts.push({...f,offline:true})
-      const remote=target&&hosts.find(x=>x.id===target.id&&!x.offline&&!x.connecting&&x.origin===target.origin)
+      const devices=[{id:'local',name:'本机'},...(dir?.remotes||[])]
+      for(const f of dir?.favorites||[])if(!devices.some(x=>x.id===f.id))devices.push({...f,offline:true})
+      const hosts=devices.map(x=>{
+        const label=x.name||x.peer
+        return x.id!=='local'&&devices.some(y=>y!==x&&(y.name||y.peer)===label)?{...x,name:label+' · '+x.id.slice(0,6)}:x
+      })
+      const sources={all:'全部（本地与远程）',local:'仅本地',remote:'全部远程'}
+      for(const x of hosts.slice(1))sources[x.id]=x.name||x.peer
+      if(!sources[filter])sources[filter]='所选设备已离线'
+      const remote=target&&hosts.find(x=>x.id===target.host.id&&!x.offline&&!x.connecting&&x.generation===target.host.generation)
       function open(x,t){
         if(x.id==='local'){
           try{
@@ -680,28 +796,31 @@ window.__ModuleLoader__.load({
           }
           catch{E('本机会话未能打开。')}
         }else if(!t)S({id:x.id})
-        else{T({id:x.id,origin:x.origin,t});A('');if(split.current?.clientWidth<=660)M(false)}
+        else{T({host:x,t});if(split.current?.clientWidth<=660)M(false)}
       }
-      function show(id){S(null);R(v=>v+1);F([id]);M(true)}
+      function show(id){S(null);R(v=>v+1);F(id||'all');M(true)}
       if(settings)return h('div',{className:'nt-config nt-devices'},row(button('返回项目',()=>{S(null);R(v=>v+1)})),
         h(Panel,{initial:settings.id,tab:settings.tab,open:show,sessions:services.sessions}))
       return h('div',{className:'nt-config nt-work'},
         h('header',{className:'nt-bar'},
-          row(button(menu?'收起项目':'展开项目',()=>M(!menu)),h('strong',null,remote?remote.name||remote.peer:'项目与会话')),
+          row(button(menu?'收起项目':'展开项目',()=>M(!menu)),h('strong',null,remote?.name||target?.host.name||target?.host.peer||'项目与会话')),
           row(button('刷新',()=>R(v=>v+1)),button('管理设备',()=>S({})))),
         fault&&h('p',{role:'alert'},fault),
         h('div',{className:'nt-split',ref:split},
           menu&&h('aside',{className:'nt-tree'},
-            h('div',{className:'nt-filter'},row(
-              h('button',{type:'button','aria-pressed':filters.length===0,onClick:()=>F([])},'全部'),
-              ...hosts.map(x=>h('button',{key:x.id,type:'button','aria-pressed':filters.includes(x.id),
-                onClick:()=>F(v=>v.includes(x.id)?v.filter(k=>k!==x.id):[...v,x.id])},x.name||x.peer)))),
-            ...hosts.filter(x=>!filters.length||filters.includes(x.id)).map(x=>h(Instance,{key:x.id+':'+(x.origin||''),remote:x,
-              local,open,active:target?.id===x.id?active:'',refresh}))),
-          remote?h(RemoteFrame,{key:remote.origin+':'+reload,remote,target:target.t,onSession:id=>{A(id)},onReload:()=>L(n=>n+1)}):
-          h('section',{className:'nt-blank'},h('h3',null,target?'此设备已断开':'选择项目或会话'),
-            hint(target?'会话保留在原实例，可以在该设备上继续。':'在项目名称旁选择 ＋，在对应实例新建会话。'),
-            button(target?'管理连接':'连接远端',()=>S({id:target?.id}),false,true))))
+            h('div',{className:'nt-filter'},
+              select('会话来源',filter,F,sources),
+              row(select('归档',archive,H,{active:'隐藏已归档',all:'显示全部',archived:'仅已归档'}),
+                button(searching?'清除搜索':'搜索标题',()=>{Q('');B(!searching)})),
+              searching&&field('会话标题',search,Q,{type:'search',autoFocus:true,placeholder:'搜索会话标题'})),
+            ...hosts.filter(x=>filter==='all'||filter===x.id||(filter==='remote'&&x.id!=='local')).map(x=>
+              h(Instance,{key:x.id+':'+(x.generation||''),remote:x,search,archive,
+                local,open,active:remote?.id===x.id&&active?.generation===x.generation?active.id:'',refresh}))),
+          target?h(RemoteFrame,{key:target.host.generation+':'+reload,remote:remote||target.host,offline:!remote,
+            manage:()=>S({id:target.host.id}),target:target.t,onSession:id=>A({id,generation:target.host.generation}),onReload:()=>L(n=>n+1)}):
+          h('section',{className:'nt-blank'},h('h3',null,'选择项目或会话'),
+            hint('在项目名称旁选择 ＋，在对应实例新建会话。'),
+            button('连接远端',()=>S({}),false,true))))
     }
     function Panel({tab:initialTab='connect',initial,open,sessions}){
       const [data,D]=useState(null),[tab,T]=useState(initialTab),[busy,B]=useState(false),[error,E]=useState('')
@@ -732,6 +851,7 @@ window.__ModuleLoader__.load({
             action==='save'?'保存失败，请检查服务器地址和公钥，并确认已停止共享。':
             action==='connect'?'连接未完成，请核对设备 ID、绑定公钥、网络和审批结果。':
             action==='policy'?'保存失败，请检查主控 ID。启用白名单时至少需要一个有效 ID。':
+            action==='legacy'?'未保存，请检查共享目录是否存在、登录策略是否兼容，并确认已停止共享。':
             action==='start'?'共享未启动，请核对服务器、公钥和网络。':'操作未完成，请核对设备状态和权限。')
         }finally{
           --ops.current
@@ -771,11 +891,22 @@ window.__ModuleLoader__.load({
         navigation.sessions=services.sessions
         scope.slots.inject('main',()=>scope.slots.register({name:'main',key:panelId},()=>h(Projects,{services,navigation})))
         scope.slots.inject('sidebar.panellist',()=>scope.slots.register({name:'sidebar.panellist',id:panelId,order:20,label:()=>'项目与会话'},PanelIcon))
-        navigation.open=(id,tab)=>{
+        navigation.open=(id,tab,query='')=>{
+          navigation.query=query
           navigation.id=id
           navigation.tab=tab
           scope.layout.selectPanel(panelId)
         }
+        const item='sidebar.workspaces.session.menu.item',header='sidebar.workspaces.header.action'
+        scope.slots.inject(item,()=>scope.slots.register({name:item,id:'nekotunnel-search',order:520},
+          ({displayTitle,useMenuOpenState})=>{
+            const [,setOpen]=useMenuOpenState()
+            return h('button',{type:'button',role:'menuitem',onClick:()=>{
+              setOpen(false);navigation.open(null,null,displayTitle)
+            }},displayTitle?'在所有设备搜索同名会话':'浏览其他设备的会话')
+          }))
+        scope.slots.inject(header,()=>scope.slots.register({name:header,id:'nekotunnel-projects',order:520},
+          ()=>h('button',{type:'button',title:'项目与会话','aria-label':'查看所有设备的会话',onClick:()=>navigation.open()},h(PanelIcon,{}))))
         scope.effect(()=>()=>{delete navigation.open;delete navigation.sessions},'NekoTunnel: project navigation')
         // The built-in connectors.custom is single-occupant. Use the additive
         // connector action on 0.3, or an installed section on 0.4.
@@ -827,6 +958,9 @@ window.__ModuleLoader__.load({
     .nt-work .nt-split{display:flex;flex:1;min-height:0;min-width:0}
     .nt-work .nt-tree{flex:0 0 clamp(210px,28%,340px);overflow:auto;padding:12px;box-sizing:border-box;background:var(--dsw-specific-sidebar-fill,transparent);border-right:1px solid var(--dsw-alias-border-l2,#8884)}
     .nt-work .nt-host{padding:14px 0 8px;overflow-wrap:anywhere}
+    .nt-work .nt-filter{display:grid;gap:8px}
+    .nt-work .nt-filter label{display:flex;align-items:center;gap:8px;font-size:13px}
+    .nt-work .nt-filter :is(input,select){min-width:0;flex:1;padding:6px}
     .nt-work .nt-host+.nt-host{border-top:1px solid var(--dsw-alias-border-l2,#8884)}
     .nt-work .nt-host .nt-row{justify-content:space-between;margin-bottom:8px}
     .nt-work .nt-project{margin:4px 0 10px}
@@ -840,6 +974,9 @@ window.__ModuleLoader__.load({
     .nt-work .nt-view{flex:1;display:flex;flex-direction:column;min-height:0;min-width:0}
     .nt-work .nt-view>:not(iframe){padding:10px 16px}
     .nt-work .nt-frame{border:0;width:100%;flex:1;min-height:0}
+    .nt-work .nt-history{flex:1;min-height:0;overflow:auto;overflow-anchor:none}
+    .nt-work .nt-history article{max-width:740px;margin:16px auto;overflow-wrap:anywhere}
+    .nt-work .nt-history article p{white-space:pre-wrap;line-height:1.65;margin:6px 0 20px}
     @container (max-width:660px){
       .nt-work .nt-tree{flex-basis:100%}
       .nt-work .nt-tree+.nt-view,.nt-work .nt-tree+.nt-blank{display:none}

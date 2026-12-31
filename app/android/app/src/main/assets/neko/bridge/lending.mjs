@@ -40,13 +40,15 @@ export async function installLending(ctx,dir){
   const seen=new Map(),disposed=new WeakSet(),peers=new WeakMap(),active=new Map(),bindings=new Map()
   const saved=JSON.parse(await readFile(path,'utf8').catch(e=>{if(e.code==='ENOENT')return '[]';throw e}))
   const grant=new Map(saved.map(r=>[r.id,r]))
-  const origins=new Map()
+  const origins=new Map(),turns=new WeakMap(),lookups=new Map()
   function prompt(auth,request){
     const peer=peers.get(auth)
-    if(!peer||typeof request?.sessionId!=='string'||typeof request.requestId!=='string'||
+    if(!peer||!request?.sessionId||!request.requestId||typeof request.sessionId!=='string'||typeof request.requestId!=='string'||
         request.sessionId.length>180||request.requestId.length>180)return
     const key=JSON.stringify([request.sessionId,request.requestId])
-    if(!origins.has(key))origins.set(key,digest(peer.publicKey).slice(0,8))
+    // The display suffix is not a device identity. Never guess on an ID collision.
+    const prior=origins.get(key)
+    origins.set(key,{sender:prior&&prior.sender!==peer.publicKey?null:peer.publicKey,until:Date.now()+120000})
     if(origins.size>256)origins.delete(origins.keys().next().value)
   }
   const routes=[]
@@ -67,7 +69,20 @@ export async function installLending(ctx,dir){
     for(const peer of [...active.values()].reverse())if(peer.items.has(id))return peer
   }
   function list(){
-    return [...grant.values()].map(row=>({...row,online:!!current(row.id),sessions:current(row.id)?.sessions??[]}))
+    return [...grant.values()].map(row=>{
+      const peer=current(row.id)
+      const sentFrom=[]
+      for(const b of bindings.values())if(b.row===row&&turns.get(b.agent)?.sender===peer?.publicKey)sentFrom.push(b.sid)
+      return {...row,online:!!peer,sessions:peer?.sessions??[],sentFrom}
+    })
+  }
+  function sources(agent){
+    const sender=turns.get(agent)?.sender
+    const available=[]
+    for(const b of bindings.values())if(b.agent===agent){
+      available.push({device:b.row.source,tool:b.name,fromSender:b.peer.publicKey===sender})
+    }
+    return {sender:available.find(x=>x.fromSender)?.device??null,available}
   }
   function withdraw(peer){
     if(active.get(peer.sessionId)!==peer)return
@@ -113,9 +128,10 @@ export async function installLending(ctx,dir){
       if(bindings.has(key))continue
       const {agent,peer,info,row,sid}=b
       try{
+        b.name='borrow_'+row.id.slice(0,12)+'_'+info.name.replace(/[^\w-]/g,'_').slice(0,39)
         b.dispose=agent.ctx.tools.register({
-          name:'borrow_'+row.id.slice(0,12)+'_'+info.name.replace(/[^\w-]/g,'_').slice(0,39),
-          description:'['+row.source+' · '+row.name+'] '+info.description,
+          name:b.name,
+          description:'['+row.source+' · '+row.name+'] '+info.description+' (Device lookup: neko_device_sources)',
           parameters:info.inputSchema,
           output:{schema:{type:'object',properties:{result:{}},required:['result']},
             render:(_args,value)=>[{type:'text',text:JSON.stringify(value.result)}]},
@@ -130,6 +146,23 @@ export async function installLending(ctx,dir){
         '托管工具 · 工具定义未通过校验，已跳过注册',
         '管理ツール · ツール定義の検証に失敗したため、登録をスキップしました。',
         '관리 도구 · 도구 정의가 검증을 통과하지 못해 등록을 건너뛰었습니다.'))}
+    }
+    // Keep this read-only query stable across turns, even when the sender changes.
+    const agents=new Set(Array.from(bindings.values(),b=>b.agent))
+    for(const [agent,off] of lookups)if(!agents.has(agent)){off();lookups.delete(agent)}
+    for(const agent of agents)if(!lookups.has(agent)){
+      const off=agent.ctx.tools.register({
+        name:'neko_device_sources',
+        description:'List available borrowed tools and their devices. For “my device”, use the sender. If unknown or offline, ask which device. Other devices can be selected explicitly.',
+        parameters:{type:'object',properties:{},additionalProperties:false},
+        output:{schema:{type:'object',properties:{sender:{},available:{type:'array',items:{type:'object'}}},required:['sender','available']},
+          render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
+        execute:async(_args,exec)=>{
+          if(exec.agent!==agent||lookups.get(agent)!==off)reject()
+          return sources(agent)
+        }
+      })
+      lookups.set(agent,off)
     }
     for(const peer of active.values())for(const c of peer.calls.values())
       if(bindings.get(c.ref+':'+c.sessionId)?.peer!==peer)endCall(c,c.sent?'revoked_result_unknown':'revoked')
@@ -241,21 +274,16 @@ export async function installLending(ctx,dir){
   const tools=()=>inventory(ctx)
   if(ctx.on){
     // Harness snapshots tools before pre-step, immediately after claiming the inbox.
-    routes.push(ctx.on('agent/inbox/claimed',({agent})=>{
-      if(!disposed.has(agent)){seen.set(agent.id,agent);sync()}
-    },{global:true}))
-    routes.push(ctx.on('agent/pre-step',async({agent},next)=>{
-      const result=await next()
-      if(result.kind!=='enter')return result
-      return {...result,messages:result.messages.map(message=>{
-        if(message.source?.kind!=='user'||!Array.isArray(message.content))return message
-        const key=JSON.stringify([agent.id,message.source.rpcId])
-        const origin=origins.get(key)
-        if(!origin)return message
-        origins.delete(key)
-        return {...message,content:[...message.content,{type:'text',
-          text:'[NekoTunnel sender device: '+origin+'. Match this fingerprint in borrowed tool descriptions for this device. Other authorized devices remain available when requested.]'}]}
-      })}
+    routes.push(ctx.on('agent/inbox/claimed',({agent,message,turn})=>{
+      if(disposed.has(agent))return
+      const key=JSON.stringify([agent.id,message?.source?.rpcId])
+      const origin=origins.get(key)
+      origins.delete(key)
+      const sender=message?.source?.kind==='user'&&Number.isSafeInteger(turn)&&origin?.until>Date.now()?origin.sender:null
+      const previous=turns.get(agent)
+      turns.set(agent,{turn,sender:previous&&previous.turn===turn&&previous.sender!==sender?null:sender})
+      seen.set(agent.id,agent)
+      sync()
     },{global:true}))
     routes.push(ctx.on('agent/created',({agent})=>{seen.set(agent.id,agent);sync()},{global:true}))
     routes.push(ctx.on('agent/disposed',({agent})=>{
