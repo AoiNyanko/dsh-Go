@@ -86,7 +86,7 @@ class NekoHostLink implements HostLink {
         _emit(const HostLinkStatus(HostLinkPhase.failed, error: error));
         throw error;
       }
-      final login = await beginLogin();
+      final login = await beginLogin().timeout(const Duration(seconds: 10));
       final pw = login.password ?? '';
       if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       final idPath = await nekoIdentityPath();
@@ -99,24 +99,38 @@ class NekoHostLink implements HostLink {
       _connectId = (random.nextInt(1 << 21) << 32) | (random.nextInt(1 << 32) | 1);
       final NekoBridgeSession session;
       try {
-        session = await NekoFfi.connectBridge(
-          identityPath: idPath,
-          connectId: _connectId,
-          cancelled: () => _closed || _cancelled,
-          server: config.server,
-          relay: config.relay,
-          key: config.serverKey,
-          hostKey: config.hostKey,
-          ipFamily: config.ipFamily,
-          protocol: config.protocol,
-          routing: config.routing,
-          wss: config.wss,
-          peer: config.peerId,
-          password: pw,
-          otp: otp,
-          route: config.route,
-          service: config.service,
-        );
+        var expired = false;
+        session =
+            await NekoFfi.connectBridge(
+                  identityPath: idPath,
+                  connectId: _connectId,
+                  cancelled: () => expired || _closed || _cancelled,
+                  server: config.server,
+                  relay: config.relay,
+                  key: config.serverKey,
+                  hostKey: config.hostKey,
+                  ipFamily: config.ipFamily,
+                  protocol: config.protocol,
+                  routing: config.routing,
+                  wss: config.wss,
+                  peer: config.peerId,
+                  password: pw,
+                  otp: otp,
+                  route: config.route,
+                  service: config.service,
+                )
+                .then((result) {
+                  if (expired) NekoFfi.closeBridge(result.handle);
+                  return result;
+                })
+                .timeout(
+                  Duration(seconds: manual ? 95 : 45),
+                  onTimeout: () {
+                    expired = true;
+                    if (_connectId case final id?) NekoFfi.cancelConnect(id);
+                    throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '建立隧道超时，请重试', retryable: true);
+                  },
+                );
       } on NekoFfiException catch (error) {
         if (!_closed && !_cancelled) await login.failed(error);
         rethrow;
@@ -129,8 +143,10 @@ class NekoHostLink implements HostLink {
       }
       _handle = session.handle;
       _bridge = session;
-      if (config.hostKey.isEmpty && session.hostKey.isNotEmpty) await onVerified?.call(session.hostKey);
-      await login.accepted();
+      if (config.hostKey.isEmpty && session.hostKey.isNotEmpty) {
+        await onVerified?.call(session.hostKey).timeout(const Duration(seconds: 10));
+      }
+      await login.accepted().timeout(const Duration(seconds: 10));
       if (_closed || _cancelled) throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '已取消连接');
       _emit(
         HostLinkStatus(
@@ -143,7 +159,19 @@ class NekoHostLink implements HostLink {
       final connection = DshConnection(session.base, httpClientFactory: session.makeClient);
       final DshClient client;
       try {
-        client = await DshClient.connectCarrier(DshHttpCarrier(connection));
+        var expired = false;
+        client = await DshClient.connectCarrier(DshHttpCarrier(connection))
+            .then((result) {
+              if (expired) unawaited(result.close());
+              return result;
+            })
+            .timeout(
+              const Duration(seconds: 20),
+              onTimeout: () {
+                expired = true;
+                throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '隧道已建立，但 Harness 响应超时', retryable: true);
+              },
+            );
       } catch (_) {
         connection.close(force: true);
         rethrow;
@@ -185,8 +213,11 @@ class NekoHostLink implements HostLink {
       );
       _clientController.add(client);
       return client;
-    } on HostLinkError {
+    } on HostLinkError catch (error) {
       _teardownSession();
+      if (!_cancelled && _status.phase == HostLinkPhase.connecting) {
+        _emit(HostLinkStatus(HostLinkPhase.failed, error: error));
+      }
       rethrow;
     } on Object catch (e) {
       _teardownSession();
@@ -194,7 +225,8 @@ class NekoHostLink implements HostLink {
       final msg = e.toString();
       final refused = msg.contains('login refused') || msg.contains('password') || msg.contains('denied');
       final code = e is NekoFfiException ? e.code : null;
-      final kind = refused || manual || code == 'host_key_mismatch'
+      final timedOut = e is TimeoutException || msg.toLowerCase().contains('timeout') || msg.contains('deadline');
+      final kind = refused || (manual && !timedOut) || code == 'host_key_mismatch'
           ? HostLinkErrorKind.authFailed
           : HostLinkErrorKind.tunnelFailed;
       final err = HostLinkError(
@@ -205,7 +237,7 @@ class NekoHostLink implements HostLink {
             ? '当前原生库不支持设备公钥校验或所选传输，请更新 DSH-Go'
             : refused
             ? (manual ? '机主未同意连接或申请已过期' : '认证失败，请检查口令或验证码')
-            : msg.contains('timeout')
+            : timedOut
             ? '连接超时，请重新尝试'
             : 'NekoTunnel 连接失败，请检查主机和网络',
         detail: msg,

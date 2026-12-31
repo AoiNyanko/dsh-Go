@@ -36,10 +36,15 @@ void main() {
       [call('status'), call('not_mine', session: ''), call('not_selected', tool: 'mcp__other')],
       [call('status')],
     ];
+    final statuses = <String>[];
+    String? loanId;
     final loan = NekoLoan(
+      onStatus: statuses.add,
       session: 'chat',
       tools: [nekoDeviceTools.first],
       send: (body) async {
+        loanId ??= body['loan'] as String;
+        expect(body['loan'], loanId);
         if (body['action'] == 'close') {
           closed++;
           return {};
@@ -47,7 +52,12 @@ void main() {
         expect(body['sessions'], ['chat']);
         results.addAll((body['results'] as List).cast<NekoData>());
         if (replies.isEmpty) throw StateError('offline');
-        return {'calls': replies.removeAt(0)};
+        return {
+          'calls': replies.removeAt(0),
+          'offers': [
+            {'state': replies.isEmpty ? 'ready' : 'pending'},
+          ],
+        };
       },
       execute: (tool, args) async {
         executed++;
@@ -57,6 +67,7 @@ void main() {
     );
     await expectLater(loan.run(), throwsStateError);
     expect(loan.closed, isTrue);
+    expect(statuses, ['1 项待机主批准', '1 项可用']);
     expect(executed, 1);
     expect(closed, 1);
     expect(

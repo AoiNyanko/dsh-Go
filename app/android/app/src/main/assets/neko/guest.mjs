@@ -11,7 +11,7 @@ export const inject=['webServer','connection','connection.authentication']
 export async function apply(ctx) {
   const path=fileURLToPath(new URL('./share.sock',import.meta.url))
   let lending
-  const provider=peerProvider(ctx,{onPeer:(peer,session)=>lending?.bind(peer,session)})
+  const provider=peerProvider(ctx,{onPrompt:(peer,req)=>lending?.prompt(peer,req),onPeer:(peer,session)=>lending?.bind(peer,session)})
   // A missing optional tool source must not break local chat or Host sharing.
   try {
     const dir=join(process.env.DSH_HOME||join(homedir(),'.dsh'),'nekotunnel')

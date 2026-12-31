@@ -156,13 +156,16 @@ window.__ModuleLoader__.load({
             button('断开设备',()=>run('disconnect',{session:x.session}),busy)))),
         !!d.devices?.length&&h('div',null,
           h('strong',null,'接入记录'),
-          hint('记住后，具有相同 ID 和公钥的设备再次申请相同权限时自动通过。代审仅当次有效。'),
+          hint('记住后，具有相同 ID 和公钥的设备再次申请相同权限时自动通过。在线委托默认仅当次有效。可另行允许设备通过相同身份和权限验证后继续代审。'),
           ...[...d.devices].sort((a,b)=>b.last_login-a.last_login).map(x=>{
             const online=d.sessions?.some(s=>s.key===x.key&&s.client_id===x.client_id)
             return h('div',{key:x.id,className:'nt-entry'},
               row(h('strong',null,x.client_id),h('span',null,online?'在线':'离线'),h('span',null,x.trusted?'已记住许可':'需要验证')),
               hint('最近接入 · '+new Date(x.last_login).toLocaleString()),
               h('details',null,h('summary',null,'设备公钥'),h('code',null,x.key)),
+              button(x.delegated?'撤销持续代审':'重连后继续代审',()=>{
+                if(x.delegated||confirm('允许该设备重新验证后继续审批同权限范围内的其他设备？'))run('device_delegation',{device:x.id,enable:!x.delegated})
+              },busy||!d.sessions||d.external),
               button(x.trusted?'撤销许可并移除':'移除记录',()=>{
                 if(confirm('移除记录将断开该设备的所有连接，并撤销已记住的许可。仍可使用有效密码或重新申请接入。'))run('forget',{device:x.id})
               },busy||d.external))

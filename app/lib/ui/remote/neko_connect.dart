@@ -90,11 +90,26 @@ class _ConnectDialogState extends State<_ConnectDialog> {
 
   Future<void> _connect() async {
     try {
-      final client = await widget.link.open();
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final client = await widget.link.open().timeout(
+        const Duration(seconds: 125),
+        onTimeout: () {
+          final link = widget.link;
+          if (mounted && link is NekoHostLink) link.cancelPending();
+          throw const HostLinkError(HostLinkErrorKind.tunnelFailed, '建立隧道超时，请检查协议和中继配置后重试');
+        },
+      );
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() => _failure = '连接窗口已失去焦点，请重新选择主机');
+        return;
+      }
       setState(() => _reading = true);
-      final sessions = await client.listSessions();
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final sessions = await client.listSessions().timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        setState(() => _failure = '连接窗口已失去焦点，请重新选择主机');
+        return;
+      }
       Navigator.pop(context, (client, sessions.map((s) => s.sessionId).toSet()));
     } on Object catch (error) {
       if (!mounted) return;

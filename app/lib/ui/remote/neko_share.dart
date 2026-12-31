@@ -127,14 +127,14 @@ class _Sharing extends Notifier<_Reply> {
     }
   }
 
-  Future<void> decide(String cmd, {int? id, String? session}) async {
+  Future<void> decide(String cmd, {int? id, String? session, String? device, bool? enable}) async {
     final h = _handle;
     if (h == null) return;
     try {
       await NekoFfi.host({
         'action': 'admin',
         'handle': h,
-        'request': {'cmd': cmd, 'id': ?id, 'session': ?session},
+        'request': {'cmd': cmd, 'id': ?id, 'session': ?session, 'device': ?device, 'enable': ?enable},
       });
       if (ref.mounted && h == _handle) await refresh();
     } on Object {
@@ -333,6 +333,14 @@ class _ShareState extends ConsumerState<_ShareDialog> {
                   ],
                 ),
               ],
+              for (final device in (s['devices'] as List? ?? const []))
+                SwitchListTile(
+                  title: Text('设备 ${device['client_id']} · 重连后继续代批'),
+                  subtitle: SelectableText('仅在相同公钥和权限重新验证后生效\n${device['key']}'),
+                  value: device['delegated'] == true,
+                  onChanged: (enabled) =>
+                      model.decide('device_delegation', device: device['id'] as String, enable: enabled),
+                ),
               for (final p in (s['sessions'] as List? ?? const [])) ...[
                 SelectableText('已连接 · ${p['client_id']}\n${p['key']}'),
                 Wrap(
@@ -340,7 +348,7 @@ class _ShareState extends ConsumerState<_ShareDialog> {
                     TextButton(
                       onPressed: () =>
                           model.decide(p['delegated'] == true ? 'revoke' : 'delegate', session: p['session'] as String),
-                      child: Text(p['delegated'] == true ? '撤销代批' : '授权代批'),
+                      child: Text(p['delegated'] == true ? '撤销代批' : '本次代批'),
                     ),
                     TextButton(
                       onPressed: () => model.decide('disconnect', session: p['session'] as String),

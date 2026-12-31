@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -117,12 +118,15 @@ class NekoLoan {
     required this.send,
     required this.execute,
     required this.confirm,
+    this.onStatus,
   });
   final String session;
   final List<NekoData> tools;
   final Future<NekoData> Function(NekoData body) send;
   final Future<Object?> Function(String tool, NekoData args) execute;
   final Future<bool> Function(String sessionId, String tool, NekoData args) confirm;
+  final void Function(String)? onStatus;
+  final _loan = Random.secure().nextInt(1 << 32).toRadixString(16);
   final _results = <NekoData>[];
   final _seen = <String>{};
   bool _closed = false;
@@ -136,12 +140,29 @@ class NekoLoan {
         _results.clear();
         final reply = await send({
           'action': 'poll',
+          'loan': _loan,
           'name': 'DSH-Go Android',
           'sessions': [session],
           'tools': tools,
           'results': results,
         }).timeout(const Duration(seconds: 20));
         if (_closed) return;
+        final offers = reply['offers'];
+        if (offers is List) {
+          final counts = <String, int>{};
+          for (final offer in offers.whereType<Map>()) {
+            final label = switch (offer['state']) {
+              'ready' => '可用',
+              'pending' => '待机主批准',
+              'waiting' => '已批准，等待会话',
+              _ => '不可用',
+            };
+            counts.update(label, (n) => n + 1, ifAbsent: () => 1);
+          }
+          onStatus?.call(counts.entries.map((e) => '${e.value} 项${e.key}').join(' · '));
+        } else {
+          onStatus?.call('已提供工具，主机未返回授权状态');
+        }
         for (final call in (reply['calls'] as List).cast<NekoData>()) {
           final id = call['id'] as String;
           if (!_seen.add(id)) continue;
@@ -194,7 +215,7 @@ class NekoLoan {
     _closed = true;
     _results.clear();
     try {
-      await send({'action': 'close'}).timeout(const Duration(seconds: 2));
+      await send({'action': 'close', 'loan': _loan}).timeout(const Duration(seconds: 2));
     } on Object {
       // A broken tunnel cannot acknowledge withdrawal. The Host also times out the lease.
     }

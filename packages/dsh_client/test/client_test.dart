@@ -40,6 +40,22 @@ void main() {
   Future<DshClient> connect({bool startMux = true}) =>
       DshClient.connect(baseUri: host.baseUri, token: FakeDsh.token, muxOptions: fastMux, startMux: startMux);
 
+  test('history falls back to session/events with the same cursor on older hosts', () async {
+    host.handlers['session/events'] = (args) {
+      final request = args['request'] as Map;
+      expect(request['throughSeq'], 20);
+      expect(request['beforeSeq'], 11);
+      return {
+        'ok': true,
+        'value': {'records': [], 'hasMore': true},
+      };
+    };
+    final client = await connect(startMux: false);
+    addTearDown(client.close);
+    final page = await client.history('test-session', throughSeq: 20, beforeSeq: 11);
+    expect(page.hasMore, isTrue);
+  });
+
   group('connection + rpc', () {
     test('login mints the cookie; requests carry it with Host and no Origin', () async {
       host.handlers['session/list'] = (args) {

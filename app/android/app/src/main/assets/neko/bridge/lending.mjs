@@ -3,6 +3,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {mkdir,readFile,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
+import {logText} from '../sdk.mjs'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const reject=()=>{throw Error('Unavailable tool or invalid request')}
@@ -39,6 +40,15 @@ export async function installLending(ctx,dir){
   const seen=new Map(),disposed=new WeakSet(),peers=new WeakMap(),active=new Map(),bindings=new Map()
   const saved=JSON.parse(await readFile(path,'utf8').catch(e=>{if(e.code==='ENOENT')return '[]';throw e}))
   const grant=new Map(saved.map(r=>[r.id,r]))
+  const origins=new Map()
+  function prompt(auth,request){
+    const peer=peers.get(auth)
+    if(!peer||typeof request?.sessionId!=='string'||typeof request.requestId!=='string'||
+        request.sessionId.length>180||request.requestId.length>180)return
+    const key=JSON.stringify([request.sessionId,request.requestId])
+    if(!origins.has(key))origins.set(key,digest(peer.publicKey).slice(0,8))
+    if(origins.size>256)origins.delete(origins.keys().next().value)
+  }
   const routes=[]
   let closed=false,pending=Promise.resolve()
   function save(){
@@ -54,7 +64,7 @@ export async function installLending(ctx,dir){
     return pending
   }
   function current(id){
-    for(const peer of active.values())if(peer.items.has(id))return peer
+    for(const peer of [...active.values()].reverse())if(peer.items.has(id))return peer
   }
   function list(){
     return [...grant.values()].map(row=>({...row,online:!!current(row.id),sessions:current(row.id)?.sessions??[]}))
@@ -115,7 +125,11 @@ export async function installLending(ctx,dir){
           }
         })
         bindings.set(key,b)
-      }catch{ctx.logger?.warn?.('NekoTunnel tool schema rejected')}
+      }catch{ctx.logger?.warn?.('[NekoTunnel] [WARN] '+logText(
+        'Managed tools · Skipped registration because the tool definition failed validation.',
+        '托管工具 · 工具定义未通过校验，已跳过注册',
+        '管理ツール · ツール定義の検証に失敗したため、登録をスキップしました。',
+        '관리 도구 · 도구 정의가 검증을 통과하지 못해 등록을 건너뛰었습니다.'))}
     }
     for(const peer of active.values())for(const c of peer.calls.values())
       if(bindings.get(c.ref+':'+c.sessionId)?.peer!==peer)endCall(c,c.sent?'revoked_result_unknown':'revoked')
@@ -124,7 +138,7 @@ export async function installLending(ctx,dir){
     if(!sessionId||!publicKey||peer.signal.aborted||peers.has(peer))reject()
     const ref={sessionId,publicKey,items:new Map(),calls:new Map(),sessions:[]}
     peers.set(peer,ref)
-    peer.signal.addEventListener('abort',()=>{peers.delete(peer);withdraw(ref)},{once:true})
+    peer.signal.addEventListener('abort',()=>{withdraw(peers.get(peer));peers.delete(peer)},{once:true})
   }
   async function manage(p){
     const row=grant.get(p.id)
@@ -151,9 +165,13 @@ export async function installLending(ctx,dir){
     return {ok:true}
   }
   async function poll(auth,p,signal){
-    const peer=peers.get(auth)
+    let peer=peers.get(auth)
     if(closed||!peer||auth.signal.aborted)reject()
-    if(p.action==='close'){withdraw(peer);return {ok:true}}
+    const loan=text(p.loan??'',64)
+    if(p.action==='close'){if((peer.loan??'')===loan)withdraw(peer);return {ok:true}}
+    const previous=peer
+    if((peer.loan??'')!==loan)peer={sessionId:peer.sessionId,publicKey:peer.publicKey,
+      loan,removed:peer.removed,items:new Map(),calls:new Map(),sessions:[]}
     if(p.action!=='poll'||peer.polling||!Array.isArray(p.tools)||p.tools.length>64||
       !Array.isArray(p.results)||p.results.length>32)reject()
     const source=(text(p.name,100)||'Harness')+' · '+digest(peer.publicKey).slice(0,8)
@@ -176,6 +194,7 @@ export async function installLending(ctx,dir){
     signal.addEventListener('abort',abort,{once:true})
     try{
       signal.throwIfAborted()
+      if(previous!==peer){withdraw(previous);peers.set(auth,peer)}
       active.set(peer.sessionId,peer)
       peer.sessions=sessions
       peer.items=items
@@ -195,7 +214,15 @@ export async function installLending(ctx,dir){
       })
       signal.throwIfAborted()
       const calls=ready().map(c=>{c.sent=true;return {id:c.id,tool:c.tool,args:c.args,sessionId:c.sessionId}})
-      return {ok:true,calls}
+      const offers=p.tools.map(raw=>{
+        const id=[...items].find(([,t])=>t.id===raw.id)?.[0]
+        const row=grant.get(id)
+        const state=!row?'removed':!row.approved?'pending':!row.enabled?'disabled':
+          sessions.some(s=>bindings.get(id+':'+s)?.peer===peer)?'ready':
+          sessions.some(s=>checkRoute({...row,sessions},s))?'waiting':'blocked'
+        return {id:raw.id,state}
+      })
+      return {ok:true,calls,offers}
     }catch(e){withdraw(peer);throw e}
     finally{
       peer.polling=false
@@ -213,6 +240,23 @@ export async function installLending(ctx,dir){
   }
   const tools=()=>inventory(ctx)
   if(ctx.on){
+    // Harness snapshots tools before pre-step, immediately after claiming the inbox.
+    routes.push(ctx.on('agent/inbox/claimed',({agent})=>{
+      if(!disposed.has(agent)){seen.set(agent.id,agent);sync()}
+    },{global:true}))
+    routes.push(ctx.on('agent/pre-step',async({agent},next)=>{
+      const result=await next()
+      if(result.kind!=='enter')return result
+      return {...result,messages:result.messages.map(message=>{
+        if(message.source?.kind!=='user'||!Array.isArray(message.content))return message
+        const key=JSON.stringify([agent.id,message.source.rpcId])
+        const origin=origins.get(key)
+        if(!origin)return message
+        origins.delete(key)
+        return {...message,content:[...message.content,{type:'text',
+          text:'[NekoTunnel sender device: '+origin+'. Match this fingerprint in borrowed tool descriptions for this device. Other authorized devices remain available when requested.]'}]}
+      })}
+    },{global:true}))
     routes.push(ctx.on('agent/created',({agent})=>{seen.set(agent.id,agent);sync()},{global:true}))
     routes.push(ctx.on('agent/disposed',({agent})=>{
       disposed.add(agent)
@@ -258,5 +302,5 @@ export async function installLending(ctx,dir){
     seen.clear()
     await pending
   }
-  return {bind,list,manage,poll,tools,execute,close}
+  return {bind,prompt,list,manage,poll,tools,execute,close}
 }

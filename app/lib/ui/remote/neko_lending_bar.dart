@@ -110,12 +110,15 @@ class _LoanBarState extends ConsumerState<_LoanBar> {
         tools: tools,
         send: remote.post,
         confirm: _confirm,
+        onStatus: (message) {
+          if (_current && _message != message) setState(() => _message = message);
+        },
         execute: (tool, args) {
           if (!_current) throw StateError('source unavailable');
           return executeNekoTool(tool, args, local);
         },
       );
-      setState(() => _message = '已向当前对话提供 ${tools.length} 项工具 · 需机主批准');
+      setState(() => _message = '已向当前对话提供 ${tools.length} 项工具 · 同步授权状态中');
       await loan.run();
     } on Object {
       if (_current) setState(() => _message = '工具共享已停止，请检查两端插件或连接');

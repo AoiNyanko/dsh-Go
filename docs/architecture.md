@@ -24,6 +24,8 @@ Android 的独立发行包在编译前设置 `DSH_AOI_BUILD=1`，同时关闭 `D
 
 `app/lib/remote/neko/` 处理服务器配置和凭据。口令默认只用一次，勾选「记住固定口令」才写入安全存储。新设备留空请求机主同意，编辑已保存设备可显式清除原口令。动态验证码仅供一次登录。`neko_host_link.dart` 经 `neko_ffi.dart` 建立命名服务隧道，普通请求、附件和 WebSocket 经 `DshHttpCarrier` 复用该连接，每条回环连接先提交临时凭据。
 
+NekoTunnel 的工具借用按本次提供的 loan 标识撤回，长轮询返回每项工具的实际授权和挂载状态。旧插件缺少该字段时只显示状态未知。消息来源由宿主按已认证连接和请求 ID 关联，仅用于提示模型区分设备，不影响其他已批准工具。设备持续代批与自动登录许可独立，须由机主明确启用，身份、公钥和服务范围匹配后才恢复。旧版 Host 缺少 session/page 时，历史读取兼容 session/events，不重放写操作。
+
 切网和应用回到前台时只检查当前 NekoTunnel 会话。断开后由用户点击重试或重新选择主机，避免自动提交新的接入申请。连接关闭后，迟到的订阅重试收到 `DshClosedException`，停止使用原通道。
 
 机主单独授权当前连接后，可在「远程主机 → 接入申请」查看、同意或拒绝请求。`neko_requests.dart` 只用现有句柄调用 `neko_bridge_requests`，断线后需重新授权。回归见 `app/test/remote/neko_switch_test.dart`，隔离联调见 `app/test/remote/neko_live.dart`，离线检查见 `app/tool/neko_transport_check.dart`。

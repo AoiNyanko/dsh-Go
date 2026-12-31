@@ -703,17 +703,26 @@ class DshClient {
     int? maxMessages,
     TurnWindow? turnWindow,
   }) async {
-    final value = asMapOrEmpty(
-      await rpc.call('session/page', {
-        'request': {
-          'address': sessionAddressOf(sessionId),
-          'throughSeq': throughSeq,
-          'beforeSeq': ?beforeSeq,
-          'maxMessages': ?maxMessages,
-          if (turnWindow != null) 'turnWindow': turnWindow.toJson(),
-        },
-      }),
-    );
+    final args = {
+      'request': {
+        'address': sessionAddressOf(sessionId),
+        'throughSeq': throughSeq,
+        'beforeSeq': ?beforeSeq,
+        'maxMessages': ?maxMessages,
+        if (turnWindow != null) 'turnWindow': turnWindow.toJson(),
+      },
+    };
+    Future<Object?> readPage() async {
+      if (!supportsEndpoint('session/page')) return rpc.call('session/events', args);
+      try {
+        return await rpc.call('session/page', args);
+      } catch (error) {
+        if (!isRemoteEndpointAbsent(error, 'session/page') || !supportsEndpoint('session/events')) rethrow;
+        return rpc.call('session/events', args);
+      }
+    }
+
+    final value = asMapOrEmpty(await readPage());
     return HistoryPage(
       asListOrEmpty(
         value['records'],
